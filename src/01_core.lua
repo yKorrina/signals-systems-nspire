@@ -150,9 +150,18 @@ local function fmtR(x)
       if abs(abs(x) - (exp(a) + exp(-a)) / q) < 1e-10 * abs(x) then return (x < 0 and "-" or "") .. "(" .. es .. " + e^(-" .. a .. "))" .. ((q > 1) and ("/" .. q) or "") end
     end
   end
+  if x > 0 then
+    local ex = exp(x)
+    local p2, q2 = ratapprox(ex, 16, 1e-10)
+    if p2 and p2 <= 64 and not (q2 == 1 and p2 == 1) then return "ln(" .. fracstr(p2, q2) .. ")" end
+  else
+    local ex = exp(-x)
+    local p2, q2 = ratapprox(ex, 16, 1e-10)
+    if p2 and p2 <= 64 and not (q2 == 1 and p2 == 1) then return "-ln(" .. fracstr(p2, q2) .. ")" end
+  end
   local x3 = x * 1000
   if abs(x3 - floor(x3 + 0.5)) < 1e-6 then return trimdec(string.format("%.3f", x)) end
-  p, q = ratapprox(x, 2000)
+  p, q = ratapprox(x, 2000, 1e-12)
   if p and abs(p) < 1e6 then return fracstr(p, q) end
   return decstr(x)
 end

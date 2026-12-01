@@ -327,9 +327,56 @@ local function graphAutoY(p, g, N, xs)
   return ymin - pad, ymax + pad
 end
 
+local function paintPZ(gc, p)
+  header(gc, p.label .. "  (" .. App.pidx .. "/" .. #App.plots .. ")", "up/dn plot")
+  local L, T, R, B = 30, 20, W() - 6, Hh() - 26
+  local m = 1
+  for _, g in ipairs(p.poles) do m = math.max(m, abs(g.p.re), abs(g.p.im)) end
+  for _, g in ipairs(p.zeros) do m = math.max(m, abs(g.p.re), abs(g.p.im)) end
+  if p.dt then m = math.max(m, 1) end
+  m = m * 1.3
+  -- keep aspect ratio square
+  local w, h = R - L, B - T
+  local sx = math.min(w, h) / (2 * m)
+  local cx0, cy0 = (L + R) / 2, (T + B) / 2
+  local function X(x) return cx0 + x * sx end
+  local function Y(y) return cy0 - y * sx end
+  col(gc, 0, 0, 0)
+  gc:drawLine(L, cy0, R, cy0)
+  gc:drawLine(cx0, T, cx0, B)
+  setFont(gc, "r", 7)
+  gc:drawString("Re", R - 14, cy0 + 1, "top")
+  gc:drawString("Im", cx0 + 3, T, "top")
+  local st = niceStep(2 * m, 4)
+  local v = st
+  while v < m do
+    gc:drawLine(X(v), cy0 - 2, X(v), cy0 + 2); gc:drawString(decstr(cln(v)), X(v) - 4, cy0 + 2, "top")
+    gc:drawLine(X(-v), cy0 - 2, X(-v), cy0 + 2)
+    gc:drawLine(cx0 - 2, Y(v), cx0 + 2, Y(v)); gc:drawString(decstr(cln(v)), cx0 + 3, Y(v) - 5, "top")
+    gc:drawLine(cx0 - 2, Y(-v), cx0 + 2, Y(-v))
+    v = v + st
+  end
+  if p.dt then
+    col(gc, 150, 150, 150)
+    gc:drawArc(X(-1), Y(1), 2 * sx, 2 * sx, 0, 360)
+  end
+  col(gc, 0, 0, 160)
+  for _, g in ipairs(p.poles) do
+    local x, y = X(g.p.re), Y(g.p.im)
+    gc:drawLine(x - 4, y - 4, x + 4, y + 4); gc:drawLine(x - 4, y + 4, x + 4, y - 4)
+    if g.m > 1 then gc:drawString("(" .. g.m .. ")", x + 5, y - 10, "top") end
+  end
+  for _, g in ipairs(p.zeros) do
+    local x, y = X(g.p.re), Y(g.p.im)
+    gc:drawArc(x - 4, y - 4, 8, 8, 0, 360)
+    if g.m > 1 then gc:drawString("(" .. g.m .. ")", x + 5, y - 10, "top") end
+  end
+  footer(gc, "x = pole,  o = zero" .. (p.dt and ",  circle = |z| = 1" or "") .. "   esc back")
+end
 local function paintGraph(gc)
   local p = App.plots[App.pidx]
   if not p then App.screen = "result"; return paintResult(gc) end
+  if p.kind == "pz" then return paintPZ(gc, p) end
   if not App.g then graphInit() end
   local g = App.g
   local dt = (p.kind ~= "freq") and (p.dt or (p.sig and p.sig.dt)) or false
@@ -716,7 +763,7 @@ function on.arrowKey(k)
     if k == "up" or k == "down" then
       App.pidx = (App.pidx - 1 + (k == "down" and 1 or -1)) % #App.plots + 1
       App.g = nil
-    else
+    elseif g and g.x0 then
       local p = App.plots[App.pidx]
       local dt = p and (p.kind ~= "freq") and (p.dt or (p.sig and p.sig.dt))
       local step = dt and 1 or (g.x1 - g.x0) / 100
@@ -816,8 +863,8 @@ local function registerMenu()
   local menu = {}
   local groups = {
     {"Signals", {1, 2, 3, 4, 21}},
-    {"Systems", {5, 6, 15, 20, 22}},
-    {"Transforms", {7, 8, 9, 10, 11, 12, 13, 14, 16, 23}},
+    {"Systems", {5, 6, 15, 20, 22, 24, 25}},
+    {"Transforms", {7, 8, 9, 10, 11, 12, 13, 14, 16, 23, 26}},
     {"Other", {17, 18, 19}},
   }
   for _, gpair in ipairs(groups) do

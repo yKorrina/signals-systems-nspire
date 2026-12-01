@@ -13,18 +13,21 @@ It doesn't use the calculator's CAS, so it runs the same on non-CAS models.
 - **System properties:** memoryless, time-invariant, linear, causal, BIBO stable, invertible, each with a reason or counterexample
 - **LTI systems from h(t) or h[n]:** causality, stability, step response, output for a given input. You can also start from the step response.
 - **Fourier transform, DTFT, Laplace and Z-transform**, with regions of convergence for Laplace and Z
-- **Inverse transforms** using partial fractions; delays, impulses and band-limited (rectangular) spectra are supported. Inverse Laplace and Z list every possible ROC when you leave the ROC blank
+- **Inverse transforms** using partial fractions; delays, impulses and band-limited (rectangular) spectra are supported. Inverse Laplace and Z take the ROC as `>2`, `1/2<|z|<3`, `includes 1`, `stable`, `causal` or `anticausal`, check that it's a valid ROC, and list every possible ROC
 - **Frequency response** from a differential or difference equation, or from a system like `y(t)=x(t)+x(t-1)`, with magnitude and phase. Detects all-pass systems and checks h[n] by running the recursion
 - **Fourier series:** continuous and discrete. Gives a general formula for a_k, a table with magnitude and phase, Parseval, and the K-term approximation
 - **Response to e^(st) / z^n inputs:** uses H(s) or H(z) to find the output for sums of exponentials and sinusoids
 - **Modulation:** spectrum of x·p for sinusoids or impulse trains
+- **System function:** H(s) or H(z) from an equation, h, or H itself. Poles, zeros, pole-zero plot, every possible ROC with its h, causality and stability, initial and final values, output for an input
+- **H from poles and zeros** plus one condition such as h(0+)=5
+- **Spectrum sketch:** spectra of sincs, products, squares, convolutions and modulated signals, as an exact piecewise answer and a plot
 - **Sampling and aliasing**
 - **Cascade and parallel systems**
 - **Convolution property check:** solves the same convolution directly and with transforms and compares the results
 - **Complex numbers:** rectangular and polar forms
-- **Graphing:** impulses are drawn as arrows and discrete signals as stem plots. You can trace, zoom and pan.
+- **Graphing:** impulses are drawn as arrows and discrete signals as stem plots. You can trace, zoom and pan. `X(s)=...` or `X(z)=...` plots the inverse transform.
 
-There are 140+ worked example problems you can open and run, a set of reference tables (transform pairs, properties, identities), and a search that covers all of it.
+There are 200+ worked example problems you can open and run, a set of reference tables (transform pairs, properties, identities), and a search that covers all of it.
 
 ## Installing
 
@@ -58,7 +61,7 @@ Use the **Definitions** screen to set things like `x(t)=...`, `h[n]=...` or `a=2
 ## Limitations
 
 - **Closed-form answers:** the solver works with sums of t^k·e^(st) pieces and impulses. That covers most textbook signals.
-- **Numeric-only results:** sinc functions and Gaussians get a numeric answer instead of an exact one.
+- **Numeric-only results:** Gaussians and most sinc-type signals in the time domain get a numeric answer. Sinc spectra built from products and convolutions are handled exactly by the spectrum sketch tool.
 - **Symbolic constants:** a constant like `a` has to be given a number in Definitions.
 - **System properties:** these are worked out from the expression and also checked numerically with test signals.
 
@@ -82,6 +85,8 @@ cat tests/stubs.lua dist/SignalsSystems.lua tests/known_answers.lua > /tmp/t.lua
 lua5.1 /tmp/t.lua
 ```
 
+`tests/deep_checks.lua` runs about 2,900 randomized checks (inverse Z and Laplace for every ROC, forward transforms, convolutions, difference equations and more). Each answer is compared with a separate numeric calculation. It takes a few minutes.
+
 Every transform and inverse transform also checks its own answer: it computes the value numerically at a test point and compares it with the formula. The result shows "(OK)" at the bottom, or a "Check FAILED" line if something is off.
 
 ### Source layout
@@ -94,7 +99,7 @@ Every transform and inverse transform also checks its own answer: it computes th
 | `04_signal.lua`, `05_sigio.lua` | exact signal representation, convolution, integration, printing |
 | `06_poly.lua` – `08_inverse.lua` | polynomials, forward and inverse transforms |
 | `09b_check.lua` | numeric self-checks for transform answers |
-| `09_ctx.lua`, `10_tools_a.lua` – `12b_tools_d.lua` | the tools |
+| `09_ctx.lua`, `10_tools_a.lua` – `12e_spectrum.lua` | the tools |
 | `13_ui.lua` | screens, keys, graphing |
 | `14_examples.lua`, `15_ref.lua` | example problems and reference tables |
 

@@ -89,7 +89,11 @@ function Conv:sig(node)
     end
     if cb then
       local a, b = self:lin(node.b)
-      if not a then error("exponent must be linear in " .. var, 0) end
+      if not a then
+        -- a^(piecewise-linear), e.g. (1/3)^|n|  →  e^(ln(a)·exponent)
+        local lnb = clog(cb)
+        return self:sig(N("call", {name = "exp", args = {N("mul", {a = N("num", {v = lnb}), b = node.b})}}))
+      end
       local coef = cpow(cb, b)
       if dt then
         return sexp(cpow(cb, a), true):scale(coef)

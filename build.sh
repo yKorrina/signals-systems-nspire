@@ -20,7 +20,7 @@ strip_locals() {
 
 {
   echo 'platform.apilevel = "2.0"'
-  cat src/0*.lua src/10_*.lua src/11_*.lua src/12_*.lua src/12b_*.lua \
+  cat src/0*.lua src/10_*.lua src/11_*.lua src/12_*.lua src/12b_*.lua src/12d_*.lua src/12e_*.lua \
       src/14_*.lua src/15_*.lua src/13_*.lua | strip_locals
 } > dist/SignalsSystems.lua
 

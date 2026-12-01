@@ -74,7 +74,9 @@ After that you can type `x(2t+1)`, `x(-t)u(t)`, `h[n-1]` or `e^(-a t)u(t)` in an
 
 **Fourier transform, DTFT, Laplace, Z-transform:** Work out the transform piece by piece. Laplace and Z also give the ROC.
 
-**Inverse transforms:** Enter X. It does partial fractions, shows the coefficient for each pole, and turns each term into a time signal. For inverse Laplace and Z you can give a ROC like `>-1`, `<2` or `-2<x<-1`. If you leave it blank, it assumes the signal is causal and also lists the signal for every possible ROC.
+**Inverse transforms:** Enter X. It does partial fractions, shows the coefficient for each pole, and turns each term into a time signal. For inverse Laplace and Z you can give the ROC as `>2`, `<1/2`, `1/2<|z|<3`, `-2<Re(s)<-1`, `includes 1` (any point inside it), `stable`, `causal` or `anticausal`. The result starts with the ROC it used and says which poles give right-sided and left-sided terms. If what you typed crosses a pole, it tells you and lists the valid ROCs. If you leave it blank, it assumes the signal is causal and also lists the signal for every possible ROC.
+
+When you type a fraction like `(1+z^-1)/(1-2z^-1)(1+3z^-1)`, everything after the `/` that's in brackets counts as the denominator. The first line of the result shows how your input was read.
 
 **Laplace:** Besides X(s) and the ROC, it plots X(σ) on the real axis and |X(σ0 + jω)|. Put a value in the second box to pick σ0. A one-sided impulse train can be typed as `sum(d(t-n T),n,0,inf)`.
 
@@ -92,11 +94,17 @@ After that you can type `x(2t+1)`, `x(-t)u(t)`, `h[n-1]` or `e^(-a t)u(t)` in an
 
 **Complex numbers:** Converts between rectangular and polar form and shows the steps.
 
-**Graph signals:** Plots up to three signals at once.
+**System function H(s), H(z):** Give a differential or difference equation, an impulse response, or `H(s)=...` / `H(z)=...`. You get H as a ratio of polynomials, poles and zeros (with a pole-zero plot), every possible ROC with h for each one and whether it's causal and stable. Put `causal`, `stable`, `anticausal` or a ROC like `>2` in the second box to pick one. Give an input in the third box to get the output. It also works for things like echoes, `a d(t-T)+a^3 d(t-3T)`, where H isn't a ratio of polynomials. It finds the zeros and shows there are no poles.
+
+**H(s) from poles & zeros:** Type the zeros and poles as lists, plus one extra fact like `h(0+)=5`, `H(0)=2` or `K=3`. It builds H, finds K (using the initial value theorem for `h(0+)`), runs the full system function analysis, and suggests an input that gives a bounded output when the system is unstable.
+
+**Spectrum sketch:** For signals built from sincs, products, squares, convolutions and cosines, like `(sin(pi/2 n)/(pi n))^2` or `conv(x(t)^2, sin(4t)/(pi t))` after defining x. It goes step by step (sinc → rectangle, product → convolve the spectra, convolution → multiply, cosine → shifted copies) and gives the exact piecewise spectrum with a plot.
+
+**Graph signals:** Plots up to three signals at once. You can also type `X(s)=...` or `X(z)=...` to plot the causal inverse transform, which helps with matching transforms to plots. For Laplace it also gives x(0+) and the final value.
 
 ## Reference tables
 
-Transform pairs and properties, convolution rules, impulse rules, system property tests, trig identities, series and sampling, all in one place on the calculator. Search finds them too.
+Transform pairs and properties (Laplace and Z with their ROCs, initial and final value theorems, symmetry), spectrum sketch rules, convolution rules, impulse rules, system property tests, trig identities, series and sampling, all in one place on the calculator. Search finds them too.
 
 ## When something goes wrong
 

@@ -89,8 +89,11 @@ local function rootGroups(roots)
   end
   for _, x in ipairs(g) do
     x.p = ccln(x.p)
-    local rr = ratapprox(x.p.re, 1000, 1e-7); if rr then local p, q = ratapprox(x.p.re, 1000, 1e-7); x.p = cx(p / q, x.p.im) end
-    local ii = ratapprox(x.p.im, 1000, 1e-7); if ii then local p, q = ratapprox(x.p.im, 1000, 1e-7); x.p = cx(x.p.re, p / q) end
+    local tol = (x.m > 1) and 1e-5 or 1e-9
+    if abs(x.p.im) < tol * math.max(1, abs(x.p.re)) * 10 then x.p = cx(x.p.re, 0) end
+    if abs(x.p.re) < tol * math.max(1, abs(x.p.im)) * 10 then x.p = cx(0, x.p.im) end
+    local p, q = ratapprox(x.p.re, 64, tol); if p then x.p = cx(p / q, x.p.im) end
+    p, q = ratapprox(x.p.im, 64, tol); if p then x.p = cx(x.p.re, p / q) end
   end
   return g
 end

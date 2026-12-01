@@ -24,6 +24,8 @@ local DISP = { pi = "π", w = "ω", W = "Ω", tau = "τ", alpha = "α", beta = "
   phi = "φ", sigma = "σ", lambda = "λ", mu = "μ", omega = "ω", Omega = "Ω", inf = "∞", delta = "δ", oo = "∞" }
 
 local function preprocess(s)
+  -- √2, √(x), √x: make the argument explicit
+  s = s:gsub("√%s*([%d%.]+)", "sqrt(%1)"):gsub("√%s*([%a_][%w_]*)", "sqrt(%1)")
   for _, p in ipairs(UREP) do s = s:gsub(p[1], p[2]) end
   s = s:gsub("d%^2(%a)/dt%^2", "%1''"):gsub("d%^2(%a)/dn%^2", "%1''")
   s = s:gsub("d(%a)/dt", "%1'")
@@ -146,7 +148,13 @@ function Parser:mul()
   local a = self:unary()
   while true do
     if self:isop("*") then self:next(); a = N("mul", {a = a, b = self:unary()})
-    elseif self:isop("/") then self:next(); a = N("div", {a = a, b = self:unary()})
+    elseif self:isop("/") then
+      self:next()
+      local paren = self:isop("(")
+      local d = self:unary()
+      -- a/(b)(c): a product of bracketed groups right after "/" is all denominator
+      while paren and self:isop("(") do d = N("mul", {a = d, b = self:pow(), imp = true}); self.denGroup = true end
+      a = N("div", {a = a, b = d})
     elseif self:startsPrimary() then a = N("mul", {a = a, b = self:pow(), imp = true})
     else break end
   end
@@ -285,6 +293,7 @@ tostr = function(node)
   elseif k == "mul" then
     local a, b = wrap(node.a, 3, tostr(node.a)), wrap(node.b, 3, tostr(node.b))
     if node.a.k == "num" and a:find("[/ ]") then a = "(" .. a .. ")" end
+    if node.a.k == "div" and not a:find("^%(") then a = "(" .. a .. ")" end
     if b:sub(1, 1) == "-" then b = "(" .. b .. ")" end
     if node.a.k == "var" and (node.a.name == "j" or node.a.name == "i") and node.b.k == "num" then return "j" .. b end
     if node.a.k == "num" and (node.b.k ~= "num") then return a .. b end

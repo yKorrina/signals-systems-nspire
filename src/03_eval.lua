@@ -94,6 +94,11 @@ evalN = function(node, env)
   elseif k == "call" then
     local nm = node.name
     local A = node.args
+    if (nm == "delta" or nm == "d") and #A == 1 and (node.br == "[" or env.tvar == "n") then
+      -- discrete impulse: 1 at 0
+      local x = realof(evalN(A[1], env))
+      return cx((abs(x) < 1e-9) and 1 or 0)
+    end
     if nm == "int" or nm == "integral" then
       if #A ~= 4 then error("int(f, var, lower, upper)", 0) end
       local var = A[2].name
@@ -134,7 +139,28 @@ evalN = function(node, env)
       env.vars[var] = t0
       return r
     elseif nm == "conv" then
-      error("conv() only in exact mode", 0)
+      -- numeric convolution ∫ a(τ) b(t - τ) dτ, τ from t-L to t+L (grid moves with t so shifts line up)
+      local var = env.tvar or "t"
+      local t0 = lookupVar(env, var)
+      local L = env.convL or 25
+      local nI = env.convN or env.intCap or 600
+      if nI % 2 == 1 then nI = nI + 1 end
+      local function g(tau)
+        env.vars[var] = cx(tau); local a = evalN(A[1], env)
+        if isz(a, 0) then return ZERO end
+        env.vars[var] = cx(t0.re - tau); local b = evalN(A[2], env)
+        return a * b
+      end
+      local function f(tau)
+        local ok, v = pcall(g, tau)
+        if ok and v.re == v.re and v.im == v.im and abs(v.re) < 1e300 then return v end
+        local ok1, v1 = pcall(g, tau - 1e-6); local ok2, v2 = pcall(g, tau + 1e-6)
+        if ok1 and ok2 then return (v1 + v2) * 0.5 end
+        return ZERO
+      end
+      local r = simpson(f, t0.re - L, t0.re + L, nI)
+      env.vars[var] = t0
+      return r
     end
     local uf = env.fns and env.fns[nm]
     if uf then

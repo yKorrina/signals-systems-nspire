@@ -211,6 +211,14 @@ end
 local function ratStr(N, D, mode, offN)
   local v = (mode == "F") and "jω" or ((mode == "Z") and "z^-1" or ((mode == "D") and "e^(-jΩ)" or "s"))
   local wrap = (mode == "F") or (mode == "Z") or (mode == "D")
+  if mode == "Z" or mode == "D" then
+    local k = 0
+    while k < D.n and cabs(D[k]) < 1e-14 do k = k + 1 end
+    if k > 0 then
+      local r = {n = D.n - k}; for i = 0, r.n do r[i] = D[i + k] end
+      D = r; offN = (offN or 0) - k
+    end
+  end
   local lead = D[pdeg(D)]
   -- normalize so that denominator lowest/ leading coefficient is 1
   local norm = (mode == "Z" or mode == "D") and D[0] or lead

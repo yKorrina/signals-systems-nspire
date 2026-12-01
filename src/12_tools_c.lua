@@ -46,11 +46,8 @@ local function deSide(node, dt, env)
         local a, b = linearOf(node.args[1], "n", env)
         if not a or abs(a.re - 1) > 1e-9 then error("use y[n-k] / x[n-k]", 0) end
         local d = -round(b.re)
-        if d < 0 then
-          -- advance: q^-1 ; handle by returning negative power marker
-          error("use delays only (y[n-k]); rewrite advances", 0)
-        end
-        return mono(which, d)
+        if d + 20 < 0 then error("advance too large", 0) end
+        return mono(which, d + 20)   -- offset by 20 so advances (x[n+1]) fit; removed later
       else
         return mono(which, 0)
       end
@@ -162,16 +159,94 @@ local function magPhase(out, Hterms, dt)
       out:t("∠H = ∠numerator - ∠denominator" .. ((mp ~= 0) and (" + " .. (-mp) .. "Ω") or ""))
     end
   end
-  local ws = dt and {0, pi / 4, pi / 2, 3 * pi / 4, pi} or {0, 0.5, 1, 2, 5, 10, 100}
+  local ws = dt and {0, pi / 4, pi / 2, 3 * pi / 4, pi, 3 * pi / 2} or {0, 0.5, 1, 2, 5, 10, 100}
   for _, w in ipairs(ws) do
     local okv, v = pcall(f, w)
     if okv and v and v.re == v.re then
-      out:t((dt and "  Ω = " or "  ω = ") .. fmtR(w) .. ":  |H| = " .. fmtR(cabs(v)) .. ",  ∠H = " .. fmtR(carg(v)) .. " rad")
+      if cabs(v) < 1e-9 then out:t((dt and "  Ω = " or "  ω = ") .. fmtR(w) .. ":  |H| = 0  (phase undefined)")
+      else out:t((dt and "  Ω = " or "  ω = ") .. fmtR(w) .. ":  |H| = " .. fmtR(cabs(v)) .. ",  ∠H = " .. fmtR(carg(v)) .. " rad") end
     else
       out:t((dt and "  Ω = " or "  ω = ") .. fmtR(w) .. ":  undefined (pole / limit)")
     end
   end
   if not dt and #combineFT(Hterms) == 1 then out:t("  As ω→∞: |H| → " .. fmtR(cln(cabs(f(1e7)) * 1e4) / 1e4) .. " (approx)") end
+end
+-- filter type and linear phase
+function filterInfo(out, Hterms, hSig, dt)
+  local f = function(w) if dt then return dtEval(Hterms, w) end return ftEval(Hterms, cx(0, w)) end
+  local function mag(w) local ok, v = pcall(f, w); if ok and v and v.re == v.re then return cabs(v) end; return nil end
+  local pts = dt and {0, pi / 4, pi / 2, 3 * pi / 4, pi} or {0, 0.5, 1, 2, 5, 20, 200}
+  local m = {}
+  for i, w in ipairs(pts) do m[i] = mag(w) or 0 end
+  local mx = 0
+  for _, v in ipairs(m) do mx = math.max(mx, v) end
+  if mx < 1e-12 then return end
+  local lo, hi = m[1] / mx, m[#m] / mx
+  local mid = 0
+  for i = 2, #m - 1 do mid = math.max(mid, m[i] / mx) end
+  local kind
+  local minv = 1
+  for _, v in ipairs(m) do minv = math.min(minv, v / mx) end
+  if minv > 0.98 then kind = "all-pass (flat magnitude)"
+  elseif lo > 0.7 and hi < 0.3 then kind = "low-pass (passes low frequencies, blocks high)"
+  elseif lo < 0.3 and hi > 0.7 then kind = "high-pass (blocks low frequencies, passes high)"
+  elseif lo < 0.3 and hi < 0.3 and mid > 0.7 then kind = "band-pass (passes a middle band)"
+  elseif lo > 0.7 and hi > 0.7 and minv < 0.3 then kind = "band-stop / notch"
+  else kind = "mixed shape (see the magnitude plot)" end
+  out:h("Filter type")
+  out:t("|H| relative to its max at " .. (dt and "Ω = 0 … π" or "ω = 0 … large") .. ": " .. (function() local t = {}; for i = 1, #m do t[#t + 1] = decstr(cln(m[i] / mx)) end; return table.concat(t, ", ") end)())
+  out:r("Looks like a " .. kind)
+  -- linear phase: finite DT h symmetric about a center
+  if dt and hSig then
+    local lo2, hi2 = hSig:dtSupport()
+    if lo2 then
+      local c = (lo2 + hi2) / 2
+      local sym, anti = true, true
+      for n = lo2, hi2 do
+        local a, b = hSig:eval(n), hSig:eval(lo2 + hi2 - n)
+        if not near(a, b) then sym = false end
+        if not near(a, -b) then anti = false end
+      end
+      if sym or anti then
+        out:h("Linear phase")
+        out:t("h[n] is " .. (sym and "symmetric" or "antisymmetric") .. " about n = " .. fmtR(c))
+        out:t("So H(e^(jΩ)) = e^(-jΩ·" .. fmtR(c) .. ")·(" .. (sym and "real" or "imaginary") .. " function)")
+        out:r("α = " .. fmtR(c) .. ":  e^(jαΩ)H(e^(jΩ)) is " .. (sym and "real" or "purely imaginary"))
+        local terms = {}
+        for n = lo2, hi2 do
+          local k = n - c
+          if k > 1e-9 then
+            local v = hSig:eval(n)
+            if cabs(v) > 1e-12 then terms[#terms + 1] = cmul(v * (sym and 2 or cx(0, -2)), (sym and "cos(" or "sin(") .. expoArg(k, "Ω") .. ")") end
+          elseif abs(k) < 1e-9 then terms[#terms + 1] = fmtC(hSig:eval(n)) end
+        end
+        out:t("e^(jαΩ)H(e^(jΩ)) = " .. joinsum(terms))
+      end
+    end
+  end
+end
+
+-- parse "lhs = rhs" difference/differential equation -> A (y side), B (x side), shift
+function parseDE(lhs, rhs, dt, env)
+  local fn = {y = true, x = true}
+  local L = deSide(parse(lhs, {fnames = fn}), dt, env)
+  local R = deSide(parse(rhs, {fnames = fn}), dt, env)
+  local A = padd(L.Y, pscale(R.Y, -1))
+  local B = padd(R.X, pscale(L.X, -1))
+  local shift = 0
+  if dt then
+    -- remove the common offset: lowest power present in A or B
+    local mn = 1e9
+    for _, p in ipairs({A, B}) do for i = 0, p.n do if cabs(p[i]) > 1e-12 then mn = math.min(mn, i); break end end end
+    local function down(p)
+      local r = {n = math.max(0, p.n - mn)}
+      for i = 0, r.n do r[i] = p[i + mn] or ZERO end
+      return ptrim(r)
+    end
+    A, B = down(A), down(B)
+    shift = mn - 20
+  end
+  return A, B, shift
 end
 addTool({
   name = "Frequency response H",
@@ -212,12 +287,9 @@ addTool({
         out:r("       = " .. joinsum(parts))
       end
     else
-      local fn = {y = true, x = true}
-      local L = deSide(parse(lhs, {fnames = fn}), dt, ctx.env)
-      local R = deSide(parse(rhs, {fnames = fn}), dt, ctx.env)
-      local A = padd(L.Y, pscale(R.Y, -1))
-      local B = padd(R.X, pscale(L.X, -1))
+      local A, B, sh = parseDE(lhs, rhs, dt, ctx.env)
       out:h("Transform both sides")
+      if dt and sh < 0 then out:t("The equation has advances (x[n+k] or y[n+k]); multiply through by e^(-jΩ·" .. (-sh) .. ") to write everything with delays") end
       if dt then
         out:t("Use x[n-k] <-> e^(-jΩk)X  (delay property)")
         out:t("(" .. pstrQ(A, "D") .. ")Y = (" .. pstrQ(B, "D") .. ")X")
@@ -235,6 +307,9 @@ addTool({
       if dt then
         out:h("Check h[n] by running the difference equation")
         local a0 = A[0]
+        if cabs(a0) < 1e-12 then
+          out:t("(skipped: the y[n] term has no undelayed coefficient after rewriting)")
+        else
         local rhsS = {}
         for k = 0, B.n do if cabs(B[k]) > 1e-12 then rhsS[#rhsS + 1] = cmul(B[k], "x[" .. shiftStr("n", k) .. "]") end end
         for k = 1, A.n do if cabs(A[k]) > 1e-12 then rhsS[#rhsS + 1] = cmul(-A[k], "y[" .. shiftStr("n", k) .. "]") end end
@@ -251,15 +326,36 @@ addTool({
           out:t("  h[" .. n .. "] = " .. fmtC(ccln(yv[n])) .. "   (formula gives " .. fmtC(ccln(fv)) .. ")")
         end
         out:t(okAll and "Recursion matches the formula (OK)" or "Recursion and formula DISAGREE (please report)")
+        end
       end
       if dt then Hterms = dtTransform(hSig, "D") else Hterms = ctTransform(hSig, "F") end
     end
+    pcall(ltiProps, hSig, out)
     pcall(magPhase, out, Hterms, dt)
+    pcall(filterInfo, out, Hterms, hSig, dt)
     out:plot({kind = "freq", f = function(w) if dt then return dtEval(Hterms, w) end return ftEval(Hterms, cx(0, w)) end, label = "|H|", mode = mode, phase = true})
     out:plot({kind = "sig", sig = hSig, label = "h"})
     if v[2] and v[2] ~= "" then
       out:h("Output for input x")
       local X = toSig(ctx, P(ctx, v[2]), dt)
+      local eig = (#X.bp == 0 and #X.imps == 0)
+      if eig then for _, m in ipairs(X.seg[1]) do if m.k > 0 or (dt and abs(cabs(m.s) - 1) > 1e-9) or (not dt and abs(m.s.re) > 1e-12) then eig = false end end end
+      if eig then
+        out:t("x is a sum of complex exponentials (sinusoids): each e^(j" .. (dt and "Ωn" or "ωt") .. ") passes through multiplied by H at that frequency")
+        local yS = {}
+        local Hf = function(w) if dt then return dtEval(Hterms, w) end return ftEval(Hterms, cx(0, w)) end
+        for _, m in ipairs(X.seg[1]) do
+          local w = dt and carg(m.s) or m.s.im
+          local hv = Hf(w)
+          out:t("  " .. (dt and "Ω = " or "ω = ") .. fmtR(w) .. ":  H = " .. fmtC(hv) .. "  (|H| = " .. fmtR(cabs(hv)) .. ", ∠H = " .. fmtR(carg(hv)) .. ")")
+          yS[#yS + 1] = M(m.c * hv, 0, m.s)
+        end
+        out:t("For a real sinusoid: A cos(Ω0" .. (dt and "n" or "t") .. " + φ) → A|H|cos(Ω0" .. (dt and "n" or "t") .. " + φ + ∠H)")
+        local Y = newSig(dt); Y.seg = {mergeS(yS, dt)}; Y:normalize()
+        out:r("y" .. (dt and "[n]" or "(t)") .. " = " .. Y:compact(var))
+        out:plot({kind = "sig", sig = Y, label = "y"})
+        return
+      end
       local T, I
       if dt then T, I = dtTransform(X, "D") else T, I = ctTransform(X, "F") end
       local Xs = ftSumStr(T, I, mode, dt)
@@ -656,12 +752,28 @@ addTool({
 -- ===== Graph =====
 addTool({
   name = "Graph signals",
-  help = "Plot up to 3 signals (CT in t, DT in n). Impulses drawn as arrows.",
+  help = "Plot up to 3 signals (CT in t, DT in n). Impulses drawn as arrows. Also X(s)=... or X(z)=... to plot the causal inverse.",
   fields = {{"f1 =", "u(t+1)-u(t-1)"}, {"f2 =", ""}, {"f3 =", ""}},
   run = function(v, ctx, out)
     out:h("Plots")
     for i = 1, 3 do
-      if v[i] and v[i] ~= "" then
+      local tx = v[i] and preprocess(v[i]):gsub("%s", "") or ""
+      local tf, body = tx:match("^%a%((%a)%)=(.+)$")
+      if tf == "s" or tf == "z" then
+        -- plot the causal inverse transform
+        local mode = (tf == "s") and "L" or "Z"
+        local q = setmetatable({lines = {}, plots = {}}, Out)
+        local ok, sig = pcall(inverseXform, body, mode, ctx.env, nil, q)
+        if ok then
+          out:t("f" .. i .. ": causal inverse of " .. v[i])
+          out:r("  = " .. sig:compact(V(mode == "Z")))
+          if mode == "L" then
+            local s0 = sig:eval(1e-9); local sInf = sig:eval(60)
+            out:t("  x(0+) = " .. fmtC(ccln(s0)) .. ",  x(t) at large t ≈ " .. fmtC(ccln(sInf)))
+          end
+          out:plot({kind = "sig", sig = sig, label = "f" .. i})
+        else out:e("f" .. i .. ": " .. tostring(sig)) end
+      elseif v[i] and v[i] ~= "" then
         local node = P(ctx, v[i])
         local dt = isDTexpr(node, ctx)
         local ok, sig = pcall(toSig, ctx, node, dt)

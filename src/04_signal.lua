@@ -634,11 +634,14 @@ local function convPieces(pa, ma, pb, mb, dt, out)
       if lo == -INF and hi == INF then tm = 0 elseif lo == -INF then tm = hi - 7.3 elseif hi == INF then tm = lo + 7.3 else tm = (lo + hi) / 2 end
       if dt then if lo == -INF and hi == INF then tm = 0 else tm = (lo == -INF) and (hi - 1) or lo end end
       local L, U, Lk, Uk
+      -- DT: the choice is constant on [lo, hi); test L at the largest n and U at the smallest n
+      local tL, tU = tm, tm
+      if dt then tL = (hi == INF) and INF or (hi - 1); tU = lo end
       -- lower limit
-      local cand = dt and (tm - b2 + 1) or (tm - b2)
+      local cand = dt and (tL - b2 + 1) or (tm - b2)
       if a1 >= cand then L = {kind = "c", v = a1} else L = {kind = "t", c0 = dt and (b2 - 1) or b2} end
       if b2 == INF then L = {kind = "c", v = a1} end
-      local candU = tm - a2
+      local candU = tU - a2
       local ub = dt and (b1 - 1) or b1
       if ub <= candU then U = {kind = "c", v = ub} else U = {kind = "t", c0 = a2} end
       if a2 == -INF then U = {kind = "c", v = ub} end

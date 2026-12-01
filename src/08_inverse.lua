@@ -331,7 +331,7 @@ local function inverseXform(src, mode, env, roc, out)
     local delay = dt and off or g.d
     local hdr = ratStr(Nn, Dd, mode)
     if abs(delay) > 1e-12 then
-      out:t("Term with delay factor " .. (dt and (mode == "Z" and ("z^" .. -delay) or ("e^(-j" .. delay .. "Ω)")) or delayStr(delay, mode)) .. " → shift by " .. fmtR(delay) .. " at the end")
+      out:t("Term with delay factor " .. (dt and (mode == "Z" and ("z^" .. -delay) or ("e^(" .. ((delay > 0) and "-" or "") .. "j" .. ((abs(delay) == 1) and "" or abs(delay)) .. "Ω)")) or delayStr(delay, mode)) .. " → shift by " .. fmtR(delay) .. " at the end")
     end
     local Q, R = pdivmod(Nn, Dd)
     local part = newSig(dt)
@@ -460,6 +460,12 @@ local function inverseXform(src, mode, env, roc, out)
         local why = ""
         if mode == "F" then why = (side == "R") and "  (Re pole<0 → causal)" or ((side == "L") and "  (Re pole>0 → anticausal)" or "  (pole on axis)") end
         if mode == "D" then why = (side == "R") and "  (|p|<1)" or "  (|p|>1 → left-sided)" end
+        if mode == "Z" or mode == "L" then
+          local pv = (mode == "Z") and ("|p| = " .. fmtR(cln(mag))) or ("Re{p} = " .. fmtR(cln(mag)))
+          if not roc then why = "  (" .. pv .. ", causal default → right-sided)"
+          elseif side == "R" then why = "  (" .. pv .. ((mode == "Z") and " is inside the ROC ring" or " is left of the ROC") .. " → right-sided)"
+          else why = "  (" .. pv .. ((mode == "Z") and " is outside the ROC ring" or " is right of the ROC") .. " → left-sided)" end
+        end
         out:t("  " .. lhs .. "  <->  " .. sg:compact(tv) .. why)
         part = sadd(part, sg)
       end
@@ -494,6 +500,13 @@ local function inverseXform(src, mode, env, roc, out)
         end
       end
       out:t("Windowed: x[n] = (1/2π)∫[" .. fmtR(lo) .. "→" .. fmtR(hi) .. "] X(e^(jΩ))e^(jΩn) dΩ")
+      if pdeg(x.P or {n = 0}) == 0 and x.N.n == 0 then
+        local cc = x.c * x.N[0] / x.D[0]
+        local sh = (abs(x.d) > 1e-12) and ("(" .. shiftStr("n", x.d) .. ")") or "n"
+        out:t("   = " .. cmul(cc, "(1/2π)·[e^(jΩ" .. sh .. ")/(j" .. sh .. ")]") .. " from " .. fmtR(lo) .. " to " .. fmtR(hi))
+        local function ej(w) if abs(w) < 1e-12 then return "1" end; return "e^(" .. ((w < 0) and "-" or "") .. "j" .. expoArg(abs(w), sh) .. ")" end
+        out:t("   = " .. cmul(cc, "(" .. ej(hi) .. " - " .. ej(lo) .. ")/(2πj" .. sh .. ")"))
+      end
     end
   end
   local sstr = nil

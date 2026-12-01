@@ -79,6 +79,12 @@ function checkInverse(src, mode, env, sig, hasSynth, roc, out)
     local fv = FVAR[mode]
     if dt then
       local _, _, rc = dtTransform(sig, "Z")
+      if mode == "Z" and roc then
+        if rc.lo > roc.lo + 1e-6 or rc.hi < roc.hi - 1e-6 then
+          out:e("Check FAILED: the answer's ROC (" .. fmtR(rc.lo) .. " < |z| < " .. fmtR(rc.hi) .. ") is not the requested ROC")
+        else out:t("Check: the answer's own ROC " .. rocLbl("Z", rc) .. " covers the ROC used  (OK)") end
+        rc = roc
+      end
       local r0
       if rc.hi == INF then r0 = math.max(rc.lo * 1.5, rc.lo + 0.5, 1.2) else r0 = (rc.lo + rc.hi) / 2 end
       if mode == "D" then r0 = 1 end
@@ -86,12 +92,20 @@ function checkInverse(src, mode, env, sig, hasSynth, roc, out)
       env.vars[fv] = (mode == "D") and cx(0.7) or z0
       local given = evalN(node, env)
       local back = numZ(sig, z0)
-      okLine(out, ((mode == "D") and "Ω = 0.7" or ("z = " .. fmtR(r0) .. "e^(j0.7)")) .. ": Σ x[n]z^-n of the answer =", back, given)
+      okLine(out, ((mode == "D") and "Ω = 0.7" or ("z = " .. ((abs(r0 - 1) < 1e-12) and "" or fmtR(r0)) .. "e^(j0.7)")) .. ": Σ x[n]z^-n of the answer =", back, given)
     else
       local s0
       if mode == "F" then s0 = cx(0, 0.7); env.vars[fv] = cx(0.7)
       else
         local _, _, rc = ctTransform(sig, "L")
+        if roc then
+          local loOK = rc.lo <= roc.lo + 1e-6
+          local hiOK = rc.hi >= roc.hi - 1e-6
+          if not (loOK and hiOK) then
+            out:e("Check FAILED: the answer's ROC is not the requested ROC")
+          else out:t("Check: the answer's own ROC " .. rocLbl("L", rc) .. " covers the ROC used  (OK)") end
+          rc = roc
+        end
         local sg = (rc.lo > -INF and rc.hi < INF) and (rc.lo + rc.hi) / 2 or ((rc.lo > -INF) and rc.lo + 1 or ((rc.hi < INF) and rc.hi - 1 or 0))
         s0 = cx(sg, 0.7); env.vars[fv] = s0
       end
