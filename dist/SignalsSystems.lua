@@ -144,6 +144,13 @@ function fmtR(x)
       end
     end
   end
+  for a = 1, 3 do
+    for q = 1, 8 do
+      local es = (a == 1) and "e" or ("e^" .. a)
+      if abs(abs(x) - (exp(a) - exp(-a)) / q) < 1e-10 * abs(x) then return (x < 0 and "-" or "") .. "(" .. es .. " - e^(-" .. a .. "))" .. ((q > 1) and ("/" .. q) or "") end
+      if abs(abs(x) - (exp(a) + exp(-a)) / q) < 1e-10 * abs(x) then return (x < 0 and "-" or "") .. "(" .. es .. " + e^(-" .. a .. "))" .. ((q > 1) and ("/" .. q) or "") end
+    end
+  end
   local x3 = x * 1000
   if abs(x3 - floor(x3 + 0.5)) < 1e-6 then return trimdec(string.format("%.3f", x)) end
   p, q = ratapprox(x, 2000)
@@ -2457,6 +2464,7 @@ function ratStr(N, D, mode, offN)
   else ns, ds = pstr(N, v, wrap), pstr(D, v, wrap) end
   if pdeg(D) == 0 and near(D[0], ONE) then return ns end
   if ns:find(" ") then ns = "(" .. ns .. ")" end
+  if not ds:find("[ %+%-]") and not ds:find("%^") then return ns .. "/" .. ds end
   return ns .. "/(" .. ds .. ")"
 end
 
@@ -4457,10 +4465,50 @@ addTool({
 function fwdTool(name, mode, dtMode, help, def)
   addTool({
     name = name, help = help,
-    fields = {{dtMode and "x[n] =" or "x(t) =", def}},
+    fields = (mode == "L") and {{"x(t) =", def}, {"σ0 for |X(σ0+jω)| plot (optional)", ""}} or {{dtMode and "x[n] =" or "x(t) =", def}},
     run = function(v, ctx, out)
       local node = P(ctx, v[1])
       local var = V(dtMode)
+      -- geometric impulse train: sum(c r^n δ(t - nT), n, a, inf)
+      if not dtMode and node.k == "call" and node.name == "sum" and #node.args == 4 then
+        local dv = node.args[2].name
+        local hiV = isconst(node.args[4], "t", ctx.env)
+        local loV = isconst(node.args[3], "t", ctx.env)
+        if dv and hiV and hiV.re == INF and loV then
+          local a = round(loV.re)
+          local cs, ts = {}, {}
+          local saved = ctx.env.vars[dv]
+          for k = a, a + 3 do
+            ctx.env.vars[dv] = cx(k)
+            local g = toSig(ctx, node.args[1], false)
+            local smooth = false
+            for _, S in ipairs(g.seg) do if #S > 0 then smooth = true end end
+            if smooth or #g.imps ~= 1 or g.imps[1].m ~= 0 then error("sum to ∞ is only supported for impulse trains c·r^n·δ(t - nT)", 0) end
+            cs[#cs + 1] = g.imps[1].c; ts[#ts + 1] = g.imps[1].t0
+          end
+          ctx.env.vars[dv] = saved
+          local Tp = ts[2] - ts[1]
+          local r = cs[2] / cs[1]
+          for i = 3, 4 do
+            if abs(ts[i] - ts[i - 1] - Tp) > 1e-9 or not near(cs[i] / cs[i - 1], r) then error("impulse train must have equal spacing and a constant ratio", 0) end
+          end
+          local v0 = (mode == "F") and "jω" or "s"
+          out:h("Impulse train")
+          out:t("x(t) = Σ[" .. dv .. "=" .. a .. "→∞] " .. cmul(cs[1], "") .. "terms: " .. impStr({c = cs[1], t0 = ts[1], m = 0}, "t") .. " + " .. impStr({c = cs[2], t0 = ts[2], m = 0}, "t") .. " + ...")
+          out:t("Each δ(t - t0) <-> e^(-" .. v0 .. "t0)  (sifting), so X = Σ " .. cmul(cs[1], "") .. "(" .. fmtC(r) .. "·e^(-" .. v0 .. "·" .. fmtR(Tp) .. "))^k" .. ((abs(ts[1]) > 1e-12) and ("·e^(-" .. v0 .. "·" .. fmtR(ts[1]) .. ")") or ""))
+          out:t("Geometric series Σ w^k = 1/(1 - w) when |w| < 1,  w = " .. fmtC(r) .. "e^(-" .. v0 .. fmtR(Tp) .. ")")
+          local num = cmul(cs[1], (abs(ts[1]) > 1e-12) and ("e^(-" .. expoArg(ts[1], v0) .. ")") or "1")
+          out:r(((mode == "F") and "X(jω) = " or "X(s) = ") .. num .. "/(1 - " .. cmul(r, "e^(-" .. expoArg(Tp, v0) .. ")") .. ")")
+          if mode == "L" then
+            local b = math.log(cabs(r)) / Tp
+            out:t("|w| = |" .. fmtC(r) .. "|·e^(-σ" .. fmtR(Tp) .. ") < 1  ⇔  σ > ln|" .. fmtC(r) .. "|/" .. fmtR(Tp))
+            out:r("ROC: Re{s} > " .. fmtR(cln(b)))
+          else
+            if cabs(r) >= 1 then out:e("|r| ≥ 1: the series does not converge on the jω axis → FT does not exist") end
+          end
+          return
+        end
+      end
       local okX, X = pcall(toSig, ctx, node, dtMode)
       if not okX then
         out:e("Not in closed-form class (" .. tostring(X) .. ")")
@@ -4522,8 +4570,9 @@ function fwdTool(name, mode, dtMode, help, def)
         end
       end
       if mode == "L" then
-        out:r("ROC: " .. (roc.lo > -INF and (fmtR(roc.lo) .. " < ") or "") .. "Re{s}" .. (roc.hi < INF and (" < " .. fmtR(roc.hi)) or "") .. ((roc.lo == -INF and roc.hi == INF) and " (entire plane)" or ""))
-        if roc.lo >= roc.hi then out:e("ROC is empty → Laplace transform does not exist") end
+        if roc.lo == -INF and roc.hi == INF then out:r("ROC: all s (entire plane)")
+        elseif roc.lo >= roc.hi then out:r("ROC: none  (needs Re{s} > " .. fmtR(roc.lo) .. " and Re{s} < " .. fmtR(roc.hi) .. " at the same time)")
+        else out:r("ROC: " .. ((roc.lo > -INF) and (fmtR(roc.lo) .. " < ") or "") .. "Re{s}" .. ((roc.hi < INF) and (" < " .. fmtR(roc.hi)) or "")) end
       elseif mode == "Z" then
         if roc.lo == 0 and roc.hi == INF then
           local pos, neg = false, false
@@ -4536,7 +4585,33 @@ function fwdTool(name, mode, dtMode, help, def)
           out:r("ROC: " .. ((roc.lo > 0) and (fmtR(roc.lo) .. " < ") or "") .. "|z|" .. (roc.hi < INF and (" < " .. fmtR(roc.hi)) or ""))
         end
       end
-      checkForward(X, mode, T, I, roc, out)
+      if not (mode == "L" and roc.lo >= roc.hi) and not (mode == "Z" and roc.lo >= roc.hi) then checkForward(X, mode, T, I, roc, out) end
+      local function safeF(s0)
+        local ok, val = pcall(ftEval, T, s0)
+        if ok and val.re == val.re then return val end
+        local a = ftEval(T, s0 + cx(1e-6, 0))
+        local b = ftEval(T, s0 - cx(1e-6, 0))
+        return (a + b) / 2
+      end
+      if mode == "L" and roc.lo < roc.hi then
+        local s0 = (v[2] and v[2] ~= "") and realof(evalN(P(ctx, v[2]), ctx.env), "σ0") or nil
+        if not s0 then
+          if roc.lo > -INF and roc.hi < INF then s0 = (roc.lo + roc.hi) / 2
+          elseif roc.lo > -INF then s0 = roc.lo + 2
+          elseif roc.hi < INF then s0 = roc.hi - 2 else s0 = 0 end
+        end
+        if (roc.lo > -INF and s0 <= roc.lo) or (roc.hi < INF and s0 >= roc.hi) then
+          out:e("σ0 = " .. fmtR(s0) .. " is outside the ROC: X(σ0+jω) is not defined there")
+        else
+          out:h("Along a vertical line s = σ0 + jω")
+          out:t("σ0 = " .. fmtR(s0) .. ": |X(" .. fmtR(s0) .. " + jω)| at ω = 0, 1, 2: " .. fmtR(cabs(safeF(cx(s0, 0)))) .. ", " .. fmtR(cabs(safeF(cx(s0, 1)))) .. ", " .. fmtR(cabs(safeF(cx(s0, 2)))))
+          out:plot({kind = "freq", mode = "F", label = "|X(" .. fmtR(s0) .. "+jω)|", f = function(w) return safeF(cx(s0, w)) end})
+        end
+        local rlo = (roc.lo > -INF) and roc.lo or ((roc.hi < INF) and roc.hi - 6 or -6)
+        local rhi = (roc.hi < INF) and roc.hi or (rlo + 6)
+        out:t("X(σ) on the real axis (only inside the ROC " .. fmtR(rlo) .. " < σ < " .. fmtR(rhi) .. ") is plotted too")
+        out:plot({kind = "fn", dt = false, label = "X(σ), σ real", range = {rlo + (rhi - rlo) * 0.02, rhi - (rhi - rlo) * 0.02}, f = function(sg) return safeF(cx(sg, 0)) end})
+      end
       if mode == "F" then
         out:plot({kind = "freq", f = function(w) return ftEval(T, cx(0, w)) end, label = "|X(jω)|", mode = "F", imps = I})
       elseif mode == "D" then
@@ -4586,6 +4661,48 @@ function invTool(name, mode, help, def, rocLabel)
         out:t("(at " .. var .. " = shift point use the limit; e.g. integrate X directly)")
       end
       checkInverse(v[1], mode, ctx.env, sig, synT and #synT > 0, roc, out)
+      if (mode == "L" or mode == "Z") and (not v[2] or v[2] == "") then
+        local okP, bounds = pcall(function()
+          local list = feList(parse(v[1]), mode, ctx.env)
+          local b = {}
+          for _, e in ipairs(list) do
+            for _, r in ipairs(proots(e.D)) do
+              local val
+              if mode == "L" then val = cln(r.re) else
+                if cabs(r) > 1e-12 then val = cln(1 / cabs(r)) end
+              end
+              if val then
+                local dup = false
+                for _, x in ipairs(b) do if abs(x - val) < 1e-7 then dup = true end end
+                if not dup then b[#b + 1] = val end
+              end
+            end
+          end
+          table.sort(b)
+          return b
+        end)
+        if okP and #bounds > 0 then
+          out:h("All possible ROCs and their signals")
+          out:t("The ROC is a " .. ((mode == "L") and "vertical strip" or "ring") .. " between poles (no poles inside). Poles at " .. ((mode == "L") and "Re{s} = " or "|z| = ") .. (function() local t = {}; for _, b in ipairs(bounds) do t[#t + 1] = fmtR(b) end; return table.concat(t, ", ") end)())
+          local edges = {(mode == "L") and -INF or 0}
+          for _, b in ipairs(bounds) do edges[#edges + 1] = b end
+          edges[#edges + 1] = INF
+          for i = 1, #edges - 1 do
+            local lo, hi = edges[i], edges[i + 1]
+            if hi > lo then
+              local o2 = newOut()
+              local ok2, s2 = pcall(inverseXform, v[1], mode, ctx.env, {lo = lo, hi = hi}, o2)
+              local lbl = ((lo > -INF and lo > 0 or (mode == "L" and lo > -INF)) and (fmtR(lo) .. " < ") or "") .. ((mode == "L") and "Re{s}" or "|z|") .. ((hi < INF) and (" < " .. fmtR(hi)) or "")
+              if ok2 then
+                local kind = (lo == ((mode == "L") and -INF or 0)) and "left-sided" or ((hi == INF) and "right-sided" or "two-sided")
+                out:t("ROC " .. lbl .. "  (" .. kind .. "):")
+                out:r("   " .. s2:compact(dt and "n" or "t"))
+              end
+            end
+          end
+          out:t("Each pole left of the ROC (inside the ring) gives a right-sided term; each pole right of it (outside) gives a left-sided term.")
+        end
+      end
       local f = function(t)
         local val = sig:eval(t)
         if synT and #synT > 0 then val = val + synthEval(synT, t) end
@@ -4739,6 +4856,28 @@ function magPhase(out, Hterms, dt)
       out:t("  numerator = (" .. nr .. ") + j(" .. (ni == "0" and "0" or ni) .. ")")
       out:t("  denominator = (" .. dr .. ") + j(" .. (di == "0" and "0" or di) .. ")")
       out:t("|H| = √(Re²+Im²) of numerator / √(Re²+Im²) of denominator")
+      local function acorr(p)
+        p = ptrim(p)
+        local r = {}
+        for k = 0, p.n do
+          local s = ZERO
+          for i = 0, p.n - k do s = s + p[i] * cconj(p[i + k]) end
+          r[k] = s.re
+        end
+        local terms = {fmtR(r[0])}
+        for k = 1, p.n do if abs(r[k]) > 1e-12 then terms[#terms + 1] = cmul(cx(2 * r[k]), "cos(" .. ((k == 1) and "Ω" or (k .. "Ω")) .. ")") end end
+        return joinsum(terms), r, p.n
+      end
+      local ns, rn, dn1 = acorr(Nn)
+      local ds, rd, dn2 = acorr(Dd)
+      out:t("Expanding the squares (cos² + sin² = 1):")
+      out:t("  |H|² = (" .. ns .. ") / (" .. ds .. ")")
+      local prop = (dn1 == dn2)
+      local ratio = (abs(rd[0]) > 1e-12) and rn[0] / rd[0] or nil
+      if prop and ratio then
+        for k = 0, dn1 do if abs(rn[k] - ratio * rd[k]) > 1e-9 then prop = false end end
+      else prop = false end
+      if prop then out:r("Numerator and denominator are proportional → |H| = " .. fmtR(math.sqrt(ratio)) .. " for every Ω  (ALL-PASS)") end
       out:t("∠H = ∠numerator - ∠denominator" .. ((mp ~= 0) and (" + " .. (-mp) .. "Ω") or ""))
     end
   end
@@ -4812,6 +4951,26 @@ addTool({
       out:h("Impulse response h = inverse of H")
       hSig = inverseXform(Hstr, mode, ctx.env, nil, out)
       out:r("h" .. (dt and "[n]" or "(t)") .. " = " .. hSig:compact(var))
+      if dt then
+        out:h("Check h[n] by running the difference equation")
+        local a0 = A[0]
+        local rhsS = {}
+        for k = 0, B.n do if cabs(B[k]) > 1e-12 then rhsS[#rhsS + 1] = cmul(B[k], "x[" .. shiftStr("n", k) .. "]") end end
+        for k = 1, A.n do if cabs(A[k]) > 1e-12 then rhsS[#rhsS + 1] = cmul(-A[k], "y[" .. shiftStr("n", k) .. "]") end end
+        out:t("y[n] = (1/" .. fmtC(a0) .. ")·[" .. joinsum(rhsS) .. "],  x = δ[n], y = 0 for n < 0")
+        local yv = {}
+        local okAll = true
+        for n = 0, 7 do
+          local s = ZERO
+          for k = 0, B.n do if n - k == 0 then s = s + B[k] end end
+          for k = 1, A.n do if n - k >= 0 then s = s - A[k] * yv[n - k] end end
+          yv[n] = s / a0
+          local fv = hSig:eval(n)
+          if not near(fv, yv[n], 1e-7) then okAll = false end
+          out:t("  h[" .. n .. "] = " .. fmtC(ccln(yv[n])) .. "   (formula gives " .. fmtC(ccln(fv)) .. ")")
+        end
+        out:t(okAll and "Recursion matches the formula (OK)" or "Recursion and formula DISAGREE (please report)")
+      end
       if dt then Hterms = dtTransform(hSig, "D") else Hterms = ctTransform(hSig, "F") end
     end
     pcall(magPhase, out, Hterms, dt)
@@ -4842,26 +5001,207 @@ addTool({
 })
 
 -- ===== Fourier series =====
+-- e^{-jk·theta} written as a function of k
+function kExp(theta)
+  theta = cln(theta)
+  if abs(theta) < 1e-12 then return "" end
+  local p, q = ratapprox(theta / pi, 64, 1e-9)
+  if p and q == 1 then
+    if p % 2 == 0 then return "" end
+    return "(-1)^k"
+  end
+  if p and q == 2 then
+    -- e^{-jθ} = ±j
+    local b = cexp(cx(0, -theta))
+    return (b.im > 0) and "j^k" or "(-j)^k"
+  end
+  if theta < 0 then return "e^(jk" .. expoArg(-theta, "") .. ")" end
+  return "e^(-jk" .. expoArg(theta, "") .. ")"
+end
+-- string for λ = s - jkω0 (denominator factor), plus sign normalization
+function lamStr(s, w0)
+  s = tocx(s)
+  local wk = (abs(w0 - 1) < 1e-12) and "k" or ("k" .. expoArg(w0, ""))
+  if isz(s, 1e-12) then return "jk" .. expoArg(w0, ""):gsub("^1$", ""), -1 end
+  if abs(s.re) < 1e-12 then
+    -- j(Im s - kω0): the j is moved into the coefficient
+    return "(" .. fmtR(s.im) .. " - " .. wk .. ")", 2
+  end
+  -- (s - jkω0): make real part positive by factoring -1
+  local sign = 1
+  local re, im = s.re, s.im
+  if re < 0 then sign = -1; re, im = -re, -im end
+  local body = fmtR(re)
+  if abs(im) > 1e-12 then body = body .. (im > 0 and " + " or " - ") .. fmtImag(abs(im)):gsub("^%-", "") end
+  body = body .. ((sign == 1) and " - j" or " + j") .. wk
+  return "(" .. body .. ")", sign
+end
+function sinhRecognize(x)
+  for a = 1, 4 do
+    for q = 1, 8 do
+      local sh = (math.exp(a) - math.exp(-a)) / q
+      local ch = (math.exp(a) + math.exp(-a)) / q
+      local es = (a == 1) and "e" or ("e^" .. a)
+      if abs(abs(x) - sh) < 1e-9 * abs(x) then return (x < 0 and "-" or "") .. "(" .. es .. " - e^(-" .. a .. "))" .. ((q > 1) and ("/" .. q) or "") end
+      if abs(abs(x) - ch) < 1e-9 * abs(x) then return (x < 0 and "-" or "") .. "(" .. es .. " + e^(-" .. a .. "))" .. ((q > 1) and ("/" .. q) or "") end
+    end
+  end
+  return nil
+end
+function coefStr(c)
+  c = ccln(c)
+  if isreal(c) then
+    local s = sinhRecognize(c.re)
+    if s then return s end
+  end
+  return fmtC(c)
+end
+
+-- general a_k for one period (CT). Returns list of lines and set of singular k
+function fsGeneralCT(Xp, T, w0, out)
+  local groups = {}
+  local singular = {}
+  local function add(coef, theta, den, pw)
+    theta = cln(theta)
+    -- reduce theta mod 2π into (-π, π]
+    local r = theta - 2 * pi * round(theta / (2 * pi))
+    if abs(r + pi) < 1e-9 then r = pi end
+    theta = cln(r)
+    local key = string.format("%.9f", theta) .. "|" .. den
+    for _, g in ipairs(groups) do if g.key == key then g.c = g.c + coef; return end end
+    groups[#groups + 1] = {key = key, c = coef, theta = theta, den = den, pw = pw}
+  end
+  for _, pc in ipairs(Xp:monoWindows()) do
+    local m = pc.S[1]
+    local a, b = pc.lo, pc.hi
+    local s, c, mk = m.s, m.c, m.k
+    local inte = segStr({M(c, mk, s)}, "t", false)
+    local lam, sg = lamStr(s, w0)
+    out:t("∫[" .. fmtR(a) .. "→" .. fmtR(b) .. "] " .. inte .. "·e^(-jkω0t) dt  = " .. ((isz(c - ONE)) and "" or (coefStr(c) .. "·")) .. "∫ " .. (mk > 0 and (powStr("t", mk) .. "·") or "") .. "e^(λt) dt,  λ = " .. (isz(s) and "-jkω0" or (fmtC(s) .. " - jkω0")))
+    if mk == 0 then out:t("   antiderivative e^(λt)/λ, evaluate at " .. fmtR(b) .. " and " .. fmtR(a))
+    else out:t("   by parts: e^(λt)·Σ(-1)^i m!/(m-i)!·t^(m-i)/λ^(i+1),  m = " .. mk) end
+    if abs(s.im) > 1e-12 and isz(cx(s.re, 0)) then
+      local ks = s.im / w0
+      if isint(ks) then singular[round(ks)] = true end
+    end
+    local fk = fact(mk)
+    for _, lim in ipairs({{b, 1}, {a, -1}}) do
+      local x, sgn = lim[1], lim[2]
+      for i = 0, mk do
+        -- c e^{s x} x^{m-i} (-1)^i m!/(m-i)! / λ^{i+1}
+        local coef = c * cexp(s * x) * cx(x ^ (mk - i)) * (((i % 2 == 1) and -1 or 1) * fk / fact(mk - i)) * sgn
+        local den
+        if isz(s, 1e-12) then
+          -- λ = -jkω0  → 1/λ^{i+1} = 1/(-jω0)^{i+1} · 1/k^{i+1}
+          coef = coef / cpow(cx(0, -w0), i + 1)
+          den = (i == 0) and "k" or ("k^" .. (i + 1))
+        else
+          if sg == -1 then coef = coef * cx(((i + 1) % 2 == 1) and -1 or 1) end
+          if sg == 2 then coef = coef / cpow(J, i + 1) end
+          den = lam .. ((i > 0) and ("^" .. (i + 1)) or "")
+        end
+        if cabs(coef) > 1e-13 then add(coef / T, w0 * x, den, i) end
+      end
+    end
+  end
+  -- group numerators over a common denominator
+  local dens = {}
+  -- combine e^{jkθ} and e^{-jkθ} pairs into cos / sin
+  local items = {}
+  local usedG = {}
+  for i, g in ipairs(groups) do
+    if not usedG[i] and cabs(g.c) > 1e-12 then
+      usedG[i] = true
+      local done = false
+      if abs(g.theta) > 1e-9 and abs(abs(g.theta) - pi) > 1e-9 then
+        for j = i + 1, #groups do
+          local h = groups[j]
+          if not usedG[j] and h.den == g.den and abs(h.theta + g.theta) < 1e-9 then
+            local a, b = g.c, h.c
+            if g.theta < 0 then a, b = h.c, g.c end
+            local th = abs(g.theta)
+            local A, B = a + b, (b - a) * J
+            usedG[j] = true
+            if cabs(A) > 1e-12 then items[#items + 1] = {c = A, E = "cos(" .. expoArg(th, "k") .. ")", den = g.den} end
+            if cabs(B) > 1e-12 then items[#items + 1] = {c = B, E = "sin(" .. expoArg(th, "k") .. ")", den = g.den} end
+            done = true
+            break
+          end
+        end
+      end
+      if not done then items[#items + 1] = {c = g.c, E = kExp(-g.theta * -1), den = g.den} end
+    end
+  end
+  for _, g in ipairs(items) do
+    if cabs(g.c) > 1e-12 then
+      local num = coefStr(g.c)
+      local E = g.E
+      local top
+      if E == "" then top = num
+      elseif num == "1" then top = E
+      elseif num == "-1" then top = "-" .. E
+      else top = ((topSum(num) or num:find("/")) and ("(" .. num .. ")") or num) .. "·" .. E end
+      local d
+      for _, x in ipairs(dens) do if x.den == g.den then d = x end end
+      if not d then d = {den = g.den, tops = {}}; dens[#dens + 1] = d end
+      d.tops[#d.tops + 1] = top
+    end
+  end
+  local parts = {}
+  for _, d in ipairs(dens) do
+    local num = joinsum(d.tops)
+    if #d.tops > 1 then num = "[" .. num .. "]" end
+    local den = d.den
+    if den:find("[%^ ]") and not den:find("^%(") then den = "(" .. den .. ")" end
+    parts[#parts + 1] = num .. "/" .. den
+  end
+  if #parts == 0 then return "0", singular end
+  return joinsum(parts), singular
+end
+
+function fsTable(out, list, isDT, N)
+  out:h("Coefficient table (magnitude and phase)")
+  for _, e in ipairs(list) do
+    local v = e.v
+    local mag, ph = cabs(v), carg(v)
+    out:r("a_" .. e.k .. " = " .. fmtC(v) .. ((not isreal(v) and not isreal(v * J)) and ("  = " .. fmtPolar(v)) or ""))
+    out:t("     |a_" .. e.k .. "| = " .. fmtR(mag) .. ((mag > 1e-12) and (",  ∠ = " .. fmtR(ph) .. " rad") or ",  ∠ undefined (a_k = 0)"))
+  end
+end
+
 addTool({
   name = "Fourier series (CT/DT)",
-  help = "Give one period of x (or a sum of sinusoids) and period T/N. Gives a_k with steps.",
-  fields = {{"x over one period =", "(abs(t)<1)"}, {"period T or N =", "4"}, {"show k up to", "5"}},
+  help = "Give one period of x (or a periodic expression). Period T or N (blank = find it). Gives the general a_k, a table with |a_k| and phase, Parseval, and the K-term approximation.",
+  fields = {{"x over one period (or periodic) =", "(abs(t)<1)"}, {"period T or N (blank = auto)", "4"}, {"show k from -K to K, K =", "3"}},
   run = function(v, ctx, out)
     local node = P(ctx, v[1])
     local dt = isDTexpr(node, ctx)
     local var = V(dt)
-    local T = realof(evalN(P(ctx, v[2]), ctx.env), "period")
-    local K = round(realof(evalN(P(ctx, v[3] ~= "" and v[3] or "5"), ctx.env)))
     local X = toSig(ctx, node, dt)
+    local K = round(realof(evalN(P(ctx, (v[3] ~= "" and v[3] or "3")), ctx.env)))
+    local periodicInput = (#X.bp == 0 and #X.imps == 0)
+    local T
+    if v[2] == nil or v[2]:gsub("%s", "") == "" then
+      if not periodicInput then error("enter the period T (or N) for a one-period signal", 0) end
+      local o2 = newOut()
+      T = periodInfo(X, o2)
+      if not T then error("signal is not periodic", 0) end
+      out:h("Period")
+      for _, l in ipairs(o2.lines) do out.lines[#out.lines + 1] = l end
+    else
+      T = realof(evalN(P(ctx, v[2]), ctx.env), "period")
+    end
     local w0 = 2 * pi / T
     out:h("Setup")
     out:t((dt and "N = " or "T = ") .. fmtR(T) .. ",  " .. (dt and "Ω0 = 2π/N = " or "ω0 = 2π/T = ") .. fmtR(w0))
-    out:t(dt and "a_k = (1/N) Σ[n=<N>] x[n] e^(-jkΩ0 n)" or "a_k = (1/T) ∫[T] x(t) e^(-jkω0 t) dt")
-    local periodicInput = (#X.bp == 0 and #X.imps == 0)
-    local coef = {}
+    out:t(dt and "x[n] = Σ[k=<N>] a_k e^(jkΩ0n),   a_k = (1/N) Σ[n=<N>] x[n] e^(-jkΩ0n)" or "x(t) = Σ a_k e^(jkω0t),   a_k = (1/T) ∫[T] x(t) e^(-jkω0t) dt")
+    local acoef = {}
     if periodicInput then
-      out:t("x is a sum of complex exponentials → read a_k directly (Euler):")
+      out:h("Read the coefficients off (Euler)")
       out:t("x = " .. X:compact(var))
+      out:t("Write every cos/sin with Euler: cos θ = (e^(jθ)+e^(-jθ))/2, sin θ = (e^(jθ)-e^(-jθ))/(2j)")
+      local coef = {}
+      local Nn = dt and round(T) or nil
       for _, m in ipairs(X.seg[1]) do
         local w = dt and carg(m.s) or m.s.im
         local kk = w / w0
@@ -4869,91 +5209,126 @@ addTool({
           error("not periodic with this period", 0)
         end
         kk = round(kk)
-        if dt then kk = kk % round(T) end
+        if dt then kk = kk % Nn; if kk > Nn / 2 then kk = kk - Nn end end
         coef[kk] = (coef[kk] or ZERO) + m.c
+        out:t("  " .. cmul(m.c, (abs(w) < 1e-12) and "1" or ("e^(" .. ((w < 0) and "-" or "") .. "j" .. expoArg(abs(w), var) .. ")")) .. " : frequency " .. fmtR(w) .. " = " .. kk .. "·" .. (dt and "Ω0" or "ω0") .. "  →  a_" .. kk .. " gets " .. fmtC(m.c))
       end
       local keys = {}
       for kk in pairs(coef) do keys[#keys + 1] = kk end
       table.sort(keys)
-      out:h("Coefficients")
-      for _, kk in ipairs(keys) do out:r("a_" .. kk .. " = " .. fmtC(coef[kk]) .. ((not isreal(coef[kk])) and ("   (= " .. fmtPolar(coef[kk]) .. ")") or "")) end
-      out:t("all other a_k = 0")
+      for _, kk in ipairs(keys) do acoef[#acoef + 1] = {k = kk, v = ccln(coef[kk])} end
+      out:t("All other a_k = 0" .. (dt and (" (and a_k repeats every N = " .. Nn .. ")") or ""))
+      fsTable(out, acoef, dt, T)
       local pw = 0
-      for _, kk in ipairs(keys) do pw = pw + cabs(coef[kk]) ^ 2 end
+      for _, e in ipairs(acoef) do pw = pw + cabs(e.v) ^ 2 end
       out:t("Parseval: average power P = Σ|a_k|² = " .. fmtR(pw))
-      return
-    end
-    -- one period: restrict to [0,T) or the given support
-    local lo, hi
-    if dt then lo, hi = 0, round(T) - 1 else lo, hi = 0, T end
-    -- if signal support is centered (e.g. |t|<1 within (-T/2,T/2)) use it
-    local sLo, sHi = X.bp[1] or -INF, X.bp[#X.bp] or INF
-    if #X.seg[1] == 0 and #X.seg[#X.seg] == 0 and sLo >= -T / 2 - 1e-9 and sHi <= T / 2 + 1e-9 and sLo < 0 then lo, hi = -T / 2, T / 2 end
-    if dt and #X.seg[1] == 0 and #X.seg[#X.seg] == 0 and sLo < 0 then lo = round(sLo); hi = lo + round(T) - 1 end
-    out:t("Integrate over one period: " .. fmtR(lo) .. " → " .. fmtR(hi))
-    local Xp = smul(X, dt and swindow(lo, hi + 1, true) or swindow(lo, hi, false))
-    if dt then
-      local parts = {}
-      for n = lo, hi do parts[#parts + 1] = fmtC(Xp:eval(n)) end
-      out:t("x[n] over period: {" .. table.concat(parts, ", ") .. "}")
     else
-      out:t("x(t) on period = " .. Xp:compact("t"))
-      -- general formula when pieces are exponentials (k=0)
-      local simple = true
-      for _, pc in ipairs(Xp:pieces()) do for _, m in ipairs(pc.S) do if m.k > 0 then simple = false end end end
-      if simple then
+      local lo, hi
+      local sLo, sHi = X.bp[1] or -INF, X.bp[#X.bp] or INF
+      local finite = #X.seg[1] == 0 and #X.seg[#X.seg] == 0
+      if dt then
+        if finite and sLo < 0 then lo = round(sLo) else lo = 0 end
+        hi = lo + round(T) - 1
+      else
+        if finite and sLo >= -T / 2 - 1e-9 and sHi <= T / 2 + 1e-9 and sLo < 0 then lo, hi = -T / 2, T / 2
+        elseif finite and sLo >= 0 and sHi <= T + 1e-9 then lo, hi = 0, T
+        elseif finite and sHi - sLo <= T + 1e-9 then lo, hi = sLo, sLo + T
+        else lo, hi = 0, T end
+      end
+      local Xp = smul(X, dt and swindow(lo, hi + 1, true) or swindow(lo, hi, false))
+      out:h("One period")
+      out:t("Use the period " .. fmtR(lo) .. (dt and " ≤ n ≤ " or " < t < ") .. fmtR(hi) .. ":  x = " .. Xp:compact(var))
+      if dt then
+        local Nn = round(T)
+        local vals, raw = {}, {}
+        for n = lo, hi do vals[#vals + 1] = "x[" .. n .. "]=" .. fmtC(Xp:eval(n)) end
+        out:t("values: " .. table.concat(vals, ", "))
+        out:h("General a_k")
         local terms = {}
-        for _, pc in ipairs(Xp:pieces()) do
-          for _, m in ipairs(pc.S) do
-            local lam = "(" .. (isz(m.s) and "" or (fmtC(m.s) .. " ")) .. "- jk" .. fmtR(w0) .. ")"
-            if isz(m.s) then lam = "(-jk" .. fmtR(w0) .. ")" end
-            terms[#terms + 1] = cmul(m.c, "[e^(" .. lam .. "·" .. fmtR(pc.hi) .. ") - e^(" .. lam .. "·" .. fmtR(pc.lo) .. ")]/" .. lam)
+        local used = {}
+        for n = lo, hi do
+          local xv = Xp:eval(n)
+          if not used[n] and cabs(xv) > 1e-12 then
+            used[n] = true
+            local m2 = -n
+            local xm = (m2 >= lo and m2 <= hi and m2 ~= n) and Xp:eval(m2) or nil
+            local arg = expoArg(w0 * abs(n), "k")
+            if n == 0 then terms[#terms + 1] = fmtC(xv)
+            elseif xm and near(xm, xv) then used[m2] = true; terms[#terms + 1] = cmul(xv * 2, "cos(" .. arg .. ")")
+            elseif xm and near(xm, -xv) then used[m2] = true; terms[#terms + 1] = cmul(xv * (n > 0 and cx(0, -2) or cx(0, 2)), "sin(" .. arg .. ")")
+            else terms[#terms + 1] = cmul(xv, "e^(" .. ((n > 0) and "-" or "") .. "j" .. arg .. ")") end
           end
         end
-        out:t("General (k≠0): a_k = (1/" .. fmtR(T) .. ")·{" .. joinsum(terms) .. "}")
-      end
-    end
-    out:h("Coefficients")
-    local acoef = {}
-    local k1, k2 = -K, K
-    if dt then k1, k2 = 0, round(T) - 1 end
-    for kk = k1, k2 do
-      do
-        local val
-        if dt then
-          val = ZERO
-          for n = lo, hi do val = val + Xp:eval(n) * cexp(cx(0, -kk * w0 * n)) end
-          val = val / T
-        else
-          local e = sexp(cx(0, -kk * w0), false)
-          val = smul(Xp, e):integrate(lo, hi) / T
-          for _, im in ipairs(Xp.imps) do end
+        out:t("a_k = (1/" .. Nn .. ")·[ " .. joinsum(terms) .. " ]")
+        out:t("  (pairs x[n], x[-n] combine: e^(-jkΩ0n) + e^(jkΩ0n) = 2cos(kΩ0n))")
+        -- block of ones → geometric closed form
+        local ones, first, last = true, nil, nil
+        for n = lo, hi do
+          local xv = Xp:eval(n)
+          if cabs(xv) > 1e-12 then
+            if not near(xv, ONE) then ones = false end
+            first = first or n; last = n
+          elseif first and not last then ones = false end
         end
-        val = ccln(val)
-        local ps = fmtPolar(val)
-        out:r("a_" .. kk .. " = " .. fmtC(val) .. ((not isreal(val) and not isreal(val * J)) and ("  = " .. ps) or ""))
-        acoef[#acoef + 1] = {k = kk, v = val}
+        if ones and first and last > first then
+          local L = last - first + 1
+          out:t("x is 1 for " .. first .. " ≤ n ≤ " .. last .. " (" .. L .. " ones): geometric sum, for k ≠ 0 (mod N):")
+          out:t("  a_k = (1/" .. Nn .. ")·" .. ((first ~= 0) and ("e^(-jk" .. expoArg(w0 * first, "") .. ")·") or "") .. "(1 - e^(-jk" .. expoArg(w0 * L, "") .. "))/(1 - e^(-jk" .. expoArg(w0, "") .. "))")
+          out:t("  a_0 = " .. L .. "/" .. Nn .. " = " .. fmtR(L / Nn))
+        end
+        for kk = 0, Nn - 1 do
+          local val = ZERO
+          for n = lo, hi do val = val + Xp:eval(n) * cexp(cx(0, -kk * w0 * n)) end
+          acoef[#acoef + 1] = {k = kk, v = ccln(val / T)}
+        end
+        fsTable(out, acoef, true, T)
+        out:t("(a_k is periodic with period N = " .. Nn .. ";  a_-k = a_(N-k))")
+      else
+        out:h("General a_k (k ≠ 0)")
+        out:t("a_k = (1/" .. fmtR(T) .. ")·Σ over the pieces of ∫ x(t)e^(-jkω0t) dt,   ω0 = " .. fmtR(w0))
+        local gen, singular = fsGeneralCT(Xp, T, w0, out)
+        out:t("Simplify with e^(-jkπ) = (-1)^k, e^(-jk2π) = 1:")
+        out:r("a_k = " .. gen)
+        local a0 = Xp:integrate(lo, hi) / T
+        out:h("a_0 (average value)")
+        out:t("a_0 = (1/T)∫[T] x(t) dt = " .. coefStr(Xp:integrate(lo, hi)) .. "/" .. fmtR(T))
+        out:r("a_0 = " .. coefStr(ccln(a0)))
+        local sk = {}
+        for kk in pairs(singular) do if kk ~= 0 then sk[#sk + 1] = kk end end
+        table.sort(sk)
+        for _, kk in ipairs(sk) do
+          local e = sexp(cx(0, -kk * w0), false)
+          local val = smul(Xp, e):integrate(lo, hi) / T
+          out:t("k = " .. kk .. " makes a denominator 0 → compute separately: a_" .. kk .. " = " .. fmtC(ccln(val)))
+        end
+        for kk = -K, K do
+          local e = sexp(cx(0, -kk * w0), false)
+          acoef[#acoef + 1] = {k = kk, v = ccln(smul(Xp, e):integrate(lo, hi) / T)}
+        end
+        fsTable(out, acoef, false, T)
+        local okP, Pv = pcall(function() return smul(Xp, conjSig(Xp)):integrate(lo, hi) / T end)
+        if okP then out:t("Parseval: P = (1/T)∫|x|² dt = " .. fmtC(Pv) .. " = Σ over all k of |a_k|²") end
       end
     end
-    if dt then out:t("(a_k is periodic with period N)") end
-    -- Parseval & synthesis
-    local okP, Pv = pcall(function()
-      local x2 = smul(Xp, conjSig(Xp))
-      if dt then return x2:integrate(lo, hi) / T end
-      return x2:integrate(lo, hi) / T
-    end)
-    if okP then out:t("Parseval: P = (1/" .. (dt and "N" or "T") .. ")" .. (dt and "Σ|x|²" or "∫|x|²") .. " over a period = " .. fmtC(Pv) .. " = Σ over all k of |a_k|²") end
-    local sp = 0
-    for _, e in ipairs(acoef) do sp = sp + cabs(e.v) ^ 2 end
-    out:t("Sum of |a_k|² for the listed k = " .. fmtR(sp) .. (dt and "" or " (approaches P as more k are added)"))
-    out:t("Synthesis: x = Σ a_k e^(jk" .. (dt and "Ω0n" or "ω0t") .. ")  (partial sum plotted)")
-    out:plot({kind = "fn", dt = dt, label = "partial FS sum", f = function(tt)
-      local s = ZERO
-      for _, e in ipairs(acoef) do s = s + e.v * cexp(cx(0, e.k * w0 * tt)) end
-      return s
-    end})
+    -- K-term approximation
+    if not dt then
+      local S = {}
+      for _, e in ipairs(acoef) do
+        if abs(e.k) <= K and cabs(e.v) > 1e-12 then
+          S[#S + 1] = M(e.v, 0, dt and cexp(cx(0, e.k * w0)) or cx(0, e.k * w0))
+        end
+      end
+      local A = newSig(dt); A.seg = {mergeS(S, dt)}; A:normalize()
+      out:h("Approximation with |k| ≤ " .. K)
+      out:t("x_" .. K .. (dt and "[n]" or "(t)") .. " = Σ[k=-" .. K .. "→" .. K .. "] a_k e^(jk" .. (dt and "Ω0n" or "ω0t") .. ")  (pair k and -k with Euler)")
+      out:r("x_" .. K .. " = " .. A:compact(var))
+      out:plot({kind = "sig", sig = A, label = "x_" .. K .. " (partial sum)"})
+    end
+    out:plot({kind = "fn", dt = true, label = "|a_k|", f = function(k) for _, e in ipairs(acoef) do if e.k == k then return cx(cabs(e.v)) end end; return ZERO end})
+    out:plot({kind = "fn", dt = true, label = "phase of a_k", f = function(k) for _, e in ipairs(acoef) do if e.k == k then return cx(cabs(e.v) > 1e-12 and carg(e.v) or 0) end end; return ZERO end})
   end,
 })
+
 
 -- ===== Complex numbers =====
 addTool({
@@ -5166,6 +5541,150 @@ addTool({
     end
   end,
 })
+
+-- ===== Eigenfunction response =====
+function hEvalLimit(f, s0)
+  local ok, v = pcall(f, s0)
+  if ok and v and v.re == v.re and cabs(v) < 1e12 then return v, false end
+  local e = 1e-6
+  local a = f(s0 + e)
+  local b = f(s0 - e)
+  local c2 = f(s0 + cx(0, e))
+  local v2 = (a + b) / 2
+  return ccln(cx(round(v2.re * 1e6) / 1e6, round(v2.im * 1e6) / 1e6)), true
+end
+addTool({
+  name = "Response to e^(st) / z^n inputs",
+  help = "LTI eigenfunctions: x = Σ c e^(s t) (or c z^n) gives y = Σ c H(s) e^(s t). Give h, or H(s)=... / H(z)=... directly.",
+  fields = {{"h(t), h[n], or H(s)=... / H(z)=...", "rect(t/2)"}, {"input x =", "1+cos(pi/2 t)-3sin(pi t)"}},
+  run = function(v, ctx, out)
+    local hsrc = v[1]
+    local Hf, dt, Hdesc
+    local lhs, rhs = splitEq(hsrc)
+    local nx = P(ctx, v[2])
+    if lhs and lhs:find("H") then
+      dt = lhs:find("z") ~= nil
+      local hn = parse(rhs)
+      local var = dt and "z" or "s"
+      Hf = function(s0) ctx.env.vars[var] = tocx(s0); return evalN(hn, ctx.env) end
+      Hdesc = (dt and "H(z) = " or "H(s) = ") .. tostr(hn)
+      out:h("System function")
+      out:r(Hdesc)
+    else
+      local nh = P(ctx, hsrc)
+      dt = isDTexpr(nh, ctx) or isDTexpr(nx, ctx)
+      local Hs = toSig(ctx, nh, dt)
+      out:h("Step 1: system function from h")
+      out:t((dt and "h[n] = " or "h(t) = ") .. Hs:compact(V(dt)))
+      out:t(dt and "H(z) = Σ h[n] z^(-n)" or "H(s) = ∫ h(t) e^(-st) dt")
+      local T, I, roc, steps
+      if dt then T, I, roc, steps = dtTransform(Hs, "Z") else T, I, roc, steps = ctTransform(Hs, "L") end
+      for _, s in ipairs(steps) do out:t("  " .. s) end
+      local main = ftSumStr(T, {}, dt and "Z" or "L", dt)
+      if dt then main = main:gsub("Ω", "") end
+      out:r((dt and "H(z) = " or "H(s) = ") .. main)
+      if dt then
+        out:t("ROC: " .. ((roc.lo > 0) and (fmtR(roc.lo) .. " < ") or "") .. "|z|" .. ((roc.hi < INF) and (" < " .. fmtR(roc.hi)) or ""))
+      else
+        out:t("ROC: " .. ((roc.lo > -INF) and (fmtR(roc.lo) .. " < ") or "") .. "Re{s}" .. ((roc.hi < INF) and (" < " .. fmtR(roc.hi)) or "") .. ((roc.lo == -INF and roc.hi == INF) and " (all s)" or ""):gsub("^ROC: Re{s} %(all s%)", "ROC: all s"))
+      end
+      Hf = function(s0) if dt then return dtEval(T, tocx(s0), true) end return ftEval(T, tocx(s0)) end
+    end
+    local X = toSig(ctx, nx, dt)
+    local var = V(dt)
+    out:h("Step 2: write x as a sum of " .. (dt and "z0^n" or "e^(st)") .. " terms")
+    out:t("x = " .. X:compact(var))
+    if #X.bp > 0 or #X.imps > 0 then error("input must be a sum of exponentials/sinusoids valid for all " .. var, 0) end
+    out:t("Euler: cos θ = (e^(jθ) + e^(-jθ))/2,  sin θ = (e^(jθ) - e^(-jθ))/(2j)")
+    local yS = {}
+    out:h("Step 3: each term passes through as H(" .. (dt and "z0" or "s0") .. ")·(same exponential)")
+    for _, m in ipairs(X.seg[1]) do
+      if m.k > 0 then error("t^k terms are not eigenfunctions", 0) end
+      local s0 = m.s
+      local hv, lim = hEvalLimit(Hf, s0)
+      local term = cmul(m.c, dt and ((near(s0, ONE)) and "1" or ("(" .. fmtC(s0) .. ")^n")) or (isz(s0) and "1" or expStr(s0, "t")))
+      out:t("  " .. term .. ":  " .. (dt and "z0 = " or "s0 = ") .. fmtC(s0) .. ",  H = " .. fmtC(hv) .. (lim and "  (0/0 form: limit / L'Hôpital)" or ""))
+      out:t("     → " .. ((cabs(m.c * hv) < 1e-12) and "0  (H = 0 blocks this term)" or "") .. ((cabs(m.c * hv) < 1e-12) and "" or cmul(m.c * hv, dt and ((near(s0, ONE)) and "1" or ("(" .. fmtC(s0) .. ")^n")) or (isz(s0) and "1" or expStr(s0, "t")))))
+      yS[#yS + 1] = M(m.c * hv, 0, s0)
+    end
+    local Y = newSig(dt); Y.seg = {mergeS(yS, dt)}; Y:normalize()
+    out:h("Step 4: add the outputs (linearity)")
+    out:r((dt and "y[n] = " or "y(t) = ") .. Y:compact(var))
+    out:plot({kind = "sig", sig = Y, label = "y"})
+    out:plot({kind = "sig", sig = X, label = "x"})
+  end,
+})
+
+-- ===== Modulation / multiplication property =====
+addTool({
+  name = "Modulation (x·p) spectrum",
+  help = "W = spectrum of x·p. X given in W (Ω) or w (ω), p a sinusoid/exponential sum, or comb(N) for Σδ[n-kN].",
+  fields = {{"X(e^jΩ) or X(jω) =", "tri(W/(pi/2))"}, {"p[n] or p(t) =", "cos(pi/2 n)"}},
+  run = function(v, ctx, out)
+    local xs = preprocess(v[1])
+    local dt = xs:find("W") ~= nil or not xs:find("w")
+    local fvar = dt and "W" or "w"
+    local xn = parse(v[1])
+    local function Xf(w)
+      if dt then w = w - 2 * pi * floor((w + pi) / (2 * pi)) end
+      ctx.env.vars[fvar] = cx(w)
+      local ok, r = pcall(evalN, xn, ctx.env)
+      if ok then return r end
+      return ZERO
+    end
+    local comps = {}
+    local ps = v[2]:gsub("%s", "")
+    local N = ps:match("^comb%((%d+)%)$") or ps:match("^comb%[(%d+)%]$")
+    out:h("Multiplication property")
+    if dt then out:t("w[n] = x[n]p[n]  ⇒  W(e^(jΩ)) = (1/2π)∫[2π] X(e^(jθ))P(e^(j(Ω-θ)))dθ")
+    else out:t("w(t) = x(t)p(t)  ⇒  W(jω) = (1/2π) X(jω) * P(jω)  (convolution in frequency)") end
+    out:t("If p = Σ c_i e^(jω_i " .. (dt and "n" or "t") .. "), then P has impulses 2πc_i δ(·-ω_i) and W = Σ c_i X(shifted by ω_i)")
+    if N then
+      N = tonumber(N)
+      out:h("p[n] = Σ δ[n - " .. N .. "k] (impulse train)")
+      out:t("DT Fourier series of the impulse train: a_k = 1/" .. N .. " for all k")
+      out:t("P(e^(jΩ)) = (2π/" .. N .. ")Σ δ(Ω - 2πk/" .. N .. ")")
+      for k = 0, N - 1 do comps[#comps + 1] = {c = cx(1 / N), w = 2 * pi * k / N} end
+    else
+      local np = P(ctx, v[2])
+      local Pg = toSig(ctx, np, dt)
+      if #Pg.bp > 0 or #Pg.imps > 0 then error("p must be a sum of exponentials/sinusoids (or comb(N))", 0) end
+      out:h("Write p with Euler")
+      out:t("p = " .. Pg:compact(dt and "n" or "t"))
+      for _, m in ipairs(Pg.seg[1]) do
+        if m.k > 0 then error("p must be a sum of exponentials", 0) end
+        local w = dt and carg(m.s) or m.s.im
+        comps[#comps + 1] = {c = m.c, w = w}
+      end
+    end
+    out:h("Result")
+    local parts = {}
+    for _, cp in ipairs(comps) do
+      out:t("  " .. cmul(cp.c, dt and ("e^(j" .. expoArg(cp.w, "n") .. ")") or ("e^(j" .. expoArg(cp.w, "t") .. ")")) .. "  →  " .. cmul(cp.c, "X(shift by " .. fmtR(cp.w) .. ")"))
+      local w = cp.w
+      if dt then w = w - 2 * pi * round(w / (2 * pi)); if abs(w + pi) < 1e-9 then w = pi end end
+      cp.w = w
+      local arg = (abs(w) < 1e-12) and (dt and "Ω" or "ω") or ((dt and "Ω" or "ω") .. ((w > 0) and " - " or " + ") .. fmtR(abs(w)))
+      local inner = (abs(w) < 1e-12) and (dt and "X(e^(jΩ))" or "X(jω)") or (dt and ("X(e^(j(" .. arg .. ")))") or ("X(j(" .. arg .. "))"))
+      parts[#parts + 1] = cmul(cp.c, inner)
+    end
+    out:r((dt and "W(e^(jΩ)) = " or "W(jω) = ") .. joinsum(parts))
+    out:t(dt and "(copies of X, shifted and scaled; W is 2π-periodic)" or "(copies of X, shifted and scaled)")
+    local Wf = function(w)
+      local s = ZERO
+      for _, cp in ipairs(comps) do s = s + cp.c * Xf(w - cp.w) end
+      return s
+    end
+    local allReal = true
+    for _, w0 in ipairs({0.3, 1.1, 2.0, -0.7}) do if not isreal(Wf(w0), 1e-9) then allReal = false end end
+    if not allReal then out:t("W is complex here: the graph shows the real part; the imaginary part is drawn in a second color") end
+    for _, w0 in ipairs(dt and {0, pi / 4, pi / 2, 3 * pi / 4, pi} or {0, 1, 2, 4}) do
+      out:t("  W at " .. fmtR(w0) .. " = " .. fmtC(ccln(Wf(w0))))
+    end
+    out:plot({kind = "fn", f = Wf, dt = false, label = "W", range = dt and {-pi, pi} or nil})
+    out:plot({kind = "fn", f = Xf, dt = false, label = "X", range = dt and {-pi, pi} or nil})
+  end,
+})
 -- ===================== EXAMPLE PROBLEMS =====================
 -- {cat, title, tool, vals, defs(optional, ';' separated), keys(optional)}
 EX = {
@@ -5322,6 +5841,40 @@ EX = {
   {"Fourier series", "square pulse |t|<1, T=4", "Fourier series (CT/DT)", {"(abs(t)<1)", "4", "5"}},
   {"Fourier series", "sawtooth t on [0,1), T=1", "Fourier series (CT/DT)", {"t(0<=t)(t<1)", "1", "4"}},
   {"Fourier series", "DT pulse u[n]-u[n-3], N=5", "Fourier series (CT/DT)", {"u[n]-u[n-3]", "5", ""}},
+  {"Fourier series", "e^(-t) on |t|<1, T=2", "Fourier series (CT/DT)", {"e^(-t)(abs(t)<1)", "2", "3"}},
+  {"Fourier series", "half-wave sin(πt) on [0,2], T=4", "Fourier series (CT/DT)", {"sin(pi t)(0<=t)(t<=2)", "4", "3"}},
+  {"Fourier series", "two opposite pulses, T=6", "Fourier series (CT/DT)", {"(-2<=t)(t<-1)-(1<t)(t<=2)", "6", "3"}},
+  {"Fourier series", "x(t)=t on |t|<1, T=2, 3-term approx.", "Fourier series (CT/DT)", {"t(abs(t)<1)", "2", "3"}},
+  {"Fourier series", "DT five ones, N=7", "Fourier series (CT/DT)", {"u[n]-u[n-5]", "7", ""}},
+  {"Fourier series", "DT four ones, N=6", "Fourier series (CT/DT)", {"u[n]-u[n-4]", "6", ""}},
+  {"Fourier series", "DT symmetric -1,2,1,2,-1, N=6", "Fourier series (CT/DT)", {"-d[n+2]+2d[n+1]+d[n]+2d[n-1]-d[n-2]", "6", ""}},
+  {"Fourier series", "DT sin(2πn/3)cos(πn/2) (period found)", "Fourier series (CT/DT)", {"sin(2pi/3 n)cos(pi/2 n)", "", ""}},
+  {"Eigenfunctions", "rect h, input e^t", "Response to e^(st) / z^n inputs", {"rect(t/2)", "e^t"}},
+  {"Eigenfunctions", "rect h, input e^(jπt/2)", "Response to e^(st) / z^n inputs", {"rect(t/2)", "e^(j pi/2 t)"}},
+  {"Eigenfunctions", "rect h, input cos(πt/2)", "Response to e^(st) / z^n inputs", {"rect(t/2)", "cos(pi/2 t)"}},
+  {"Eigenfunctions", "rect h, input 1+cos(πt/2)-3sin(πt)", "Response to e^(st) / z^n inputs", {"rect(t/2)", "1+cos(pi/2 t)-3sin(pi t)"}},
+  {"Eigenfunctions", "DT h=(1/2)^n u[n], input cos(πn/2)", "Response to e^(st) / z^n inputs", {"(1/2)^n u[n]", "cos(pi/2 n)"}},
+  {"Modulation", "triangle X times cos(πn)", "Modulation (x·p) spectrum", {"tri(W/(pi/2))", "cos(pi n)"}},
+  {"Modulation", "triangle X times cos(πn/2)", "Modulation (x·p) spectrum", {"tri(W/(pi/2))", "cos(pi/2 n)"}},
+  {"Modulation", "triangle X times sin(πn/2)", "Modulation (x·p) spectrum", {"tri(W/(pi/2))", "sin(pi/2 n)"}},
+  {"Modulation", "triangle X times Σδ[n-2k]", "Modulation (x·p) spectrum", {"tri(W/(pi/2))", "comb(2)"}},
+  {"Modulation", "triangle X times Σδ[n-4k]", "Modulation (x·p) spectrum", {"tri(W/(pi/2))", "comb(4)"}},
+  {"Modulation", "CT x(t)cos(5t), X = rect", "Modulation (x·p) spectrum", {"(abs(w)<2)", "cos(5t)"}},
+  {"Freq. response", "all-pass y[n]-ay[n-1]=bx[n]+x[n-1], a=1/2", "Frequency response H", {"y[n]-a y[n-1]=b x[n]+x[n-1]", ""}, "a=1/2;b=-1/2"},
+  {"Freq. response", "all-pass a=-1/2, input (1/2)^n u[n]", "Frequency response H", {"y[n]+1/2y[n-1]=1/2x[n]+x[n-1]", "(1/2)^n u[n]"}},
+  {"Freq. response", "6y[n]-y[n-1]-y[n-2]=x[n]+x[n-1]", "Frequency response H", {"6y[n]-y[n-1]-y[n-2]=x[n]+x[n-1]", ""}},
+  {"Laplace", "e^t u(t), plot |X(3+jω)|", "Laplace transform", {"e^t u(t)", "3"}},
+  {"Laplace", "e^(-2t)u(t) - e^(-t)u(-t)", "Laplace transform", {"e^(-2t)u(t)-e^(-t)u(-t)", ""}},
+  {"Laplace", "δ(t) + u(t)", "Laplace transform", {"d(t)+u(t)", ""}},
+  {"Laplace", "cos(ω0 t)u(-t)", "Laplace transform", {"cos(w0 t)u(-t)", ""}, "w0=2"},
+  {"Laplace", "pulse 1 for |t|<1", "Laplace transform", {"rect(t/2)", ""}},
+  {"Laplace", "e^|t| (empty ROC)", "Laplace transform", {"e^(abs(t))", ""}},
+  {"Laplace", "impulse train Σ δ(t-nT), n≥0", "Laplace transform", {"sum(d(t-n T),n,0,inf)", ""}, "T=1"},
+  {"Inverse Laplace", "1/(s^2+9), Re{s}>0", "Inverse Laplace", {"1/(s^2+9)", ">0"}},
+  {"Inverse Laplace", "(s+1)/((s+1)^2+9), Re{s}<-1", "Inverse Laplace", {"(s+1)/((s+1)^2+9)", "<-1"}},
+  {"Inverse Laplace", "(s+2)/(s^2+7s+12), -4<Re{s}<-3", "Inverse Laplace", {"(s+2)/(s^2+7s+12)", "-4<x<-3"}},
+  {"Inverse Laplace", "all ROCs of (s-2)/((s+2)(s+1)(s-1))", "Inverse Laplace", {"(s-2)/((s+2)(s+1)(s-1))", ""}},
+  {"Inverse Z", "all ROCs of 1/((1-z^-1/2)(1-2z^-1))", "Inverse Z", {"1/((1-1/2z^-1)(1-2z^-1))", ""}},
   -- Sampling
   {"Sampling", "aliasing 3 Hz + 7 Hz at fs=10", "Sampling & aliasing", {"cos(2pi*3t)+sin(2pi*7t)", "fs=10"}},
   {"Sampling", "no aliasing cos(2t) at Ts=0.5", "Sampling & aliasing", {"cos(2t)", "0.5"}},
@@ -5474,6 +6027,20 @@ REFS = {
     "Shift: x(t-t0) → a_k e^(-jkω0t0);  derivative → jkω0 a_k",
     "Parseval: (1/T)∫|x|² = Σ|a_k|²",
     "LTI: y = Σ a_k H(jkω0) e^(jkω0t)",
+    "Odd-symmetric square-type waves have only sine terms; even ones only cosines",
+    "Partial sum x_N = Σ[|k|≤N] a_k e^(jkω0t); pair k and -k into real cos/sin",
+    "DT: a_k periodic in k with period N; symmetric x[n]=x[-n] ⇒ real a_k (cos sums)",
+  }},
+  {title = "Eigenfunctions & modulation", lines = {
+    "CT: x = e^(st) ⇒ y = H(s)e^(st), H(s) = ∫h(t)e^(-st)dt (s in ROC)",
+    "DT: x = z^n ⇒ y = H(z)z^n, H(z) = Σ h[n]z^(-n)",
+    "cos(ω0t) ⇒ |H(jω0)|cos(ω0t + ∠H(jω0)) for real h",
+    "0/0 at a point (like (e^s-e^-s)/s at s=0): use the limit (L'Hôpital)",
+    "x(t)cos ω0t ↔ [X(j(ω-ω0)) + X(j(ω+ω0))]/2",
+    "x[n]cos Ω0n ↔ [X(e^(j(Ω-Ω0))) + X(e^(j(Ω+Ω0)))]/2",
+    "x[n]sin Ω0n ↔ [X(e^(j(Ω-Ω0))) - X(e^(j(Ω+Ω0)))]/(2j)",
+    "x[n]Σδ[n-kN] ↔ (1/N)Σ[k=0,N-1] X(e^(j(Ω-2πk/N)))",
+    "All-pass: |H| = 1 for all Ω, e.g. (b + e^(-jΩ))/(1 - a e^(-jΩ)) with b = -a",
   }},
   {title = "Sampling", lines = {
     "x[n] = x(nTs),  ωs = 2π/Ts,  Ω = ωTs",
@@ -5734,6 +6301,7 @@ function niceStep(range, n)
   return st * mag
 end
 function plotRange(p)
+  if p.range then return p.range[1], p.range[2] end
   if p.kind == "freq" then
     if p.mode == "D" then return -pi, pi end
     return -10, 10
@@ -6298,8 +6866,8 @@ function registerMenu()
   local menu = {}
   local groups = {
     {"Signals", {1, 2, 3, 4, 21}},
-    {"Systems", {5, 6, 15, 20}},
-    {"Transforms", {7, 8, 9, 10, 11, 12, 13, 14, 16}},
+    {"Systems", {5, 6, 15, 20, 22}},
+    {"Transforms", {7, 8, 9, 10, 11, 12, 13, 14, 16, 23}},
     {"Other", {17, 18, 19}},
   }
   for _, gpair in ipairs(groups) do

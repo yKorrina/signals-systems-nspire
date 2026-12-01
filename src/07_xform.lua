@@ -221,6 +221,7 @@ local function ratStr(N, D, mode, offN)
   else ns, ds = pstr(N, v, wrap), pstr(D, v, wrap) end
   if pdeg(D) == 0 and near(D[0], ONE) then return ns end
   if ns:find(" ") then ns = "(" .. ns .. ")" end
+  if not ds:find("[ %+%-]") and not ds:find("%^") then return ns .. "/" .. ds end
   return ns .. "/(" .. ds .. ")"
 end
 

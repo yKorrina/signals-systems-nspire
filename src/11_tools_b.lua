@@ -564,10 +564,50 @@ addTool({
 local function fwdTool(name, mode, dtMode, help, def)
   addTool({
     name = name, help = help,
-    fields = {{dtMode and "x[n] =" or "x(t) =", def}},
+    fields = (mode == "L") and {{"x(t) =", def}, {"σ0 for |X(σ0+jω)| plot (optional)", ""}} or {{dtMode and "x[n] =" or "x(t) =", def}},
     run = function(v, ctx, out)
       local node = P(ctx, v[1])
       local var = V(dtMode)
+      -- geometric impulse train: sum(c r^n δ(t - nT), n, a, inf)
+      if not dtMode and node.k == "call" and node.name == "sum" and #node.args == 4 then
+        local dv = node.args[2].name
+        local hiV = isconst(node.args[4], "t", ctx.env)
+        local loV = isconst(node.args[3], "t", ctx.env)
+        if dv and hiV and hiV.re == INF and loV then
+          local a = round(loV.re)
+          local cs, ts = {}, {}
+          local saved = ctx.env.vars[dv]
+          for k = a, a + 3 do
+            ctx.env.vars[dv] = cx(k)
+            local g = toSig(ctx, node.args[1], false)
+            local smooth = false
+            for _, S in ipairs(g.seg) do if #S > 0 then smooth = true end end
+            if smooth or #g.imps ~= 1 or g.imps[1].m ~= 0 then error("sum to ∞ is only supported for impulse trains c·r^n·δ(t - nT)", 0) end
+            cs[#cs + 1] = g.imps[1].c; ts[#ts + 1] = g.imps[1].t0
+          end
+          ctx.env.vars[dv] = saved
+          local Tp = ts[2] - ts[1]
+          local r = cs[2] / cs[1]
+          for i = 3, 4 do
+            if abs(ts[i] - ts[i - 1] - Tp) > 1e-9 or not near(cs[i] / cs[i - 1], r) then error("impulse train must have equal spacing and a constant ratio", 0) end
+          end
+          local v0 = (mode == "F") and "jω" or "s"
+          out:h("Impulse train")
+          out:t("x(t) = Σ[" .. dv .. "=" .. a .. "→∞] " .. cmul(cs[1], "") .. "terms: " .. impStr({c = cs[1], t0 = ts[1], m = 0}, "t") .. " + " .. impStr({c = cs[2], t0 = ts[2], m = 0}, "t") .. " + ...")
+          out:t("Each δ(t - t0) <-> e^(-" .. v0 .. "t0)  (sifting), so X = Σ " .. cmul(cs[1], "") .. "(" .. fmtC(r) .. "·e^(-" .. v0 .. "·" .. fmtR(Tp) .. "))^k" .. ((abs(ts[1]) > 1e-12) and ("·e^(-" .. v0 .. "·" .. fmtR(ts[1]) .. ")") or ""))
+          out:t("Geometric series Σ w^k = 1/(1 - w) when |w| < 1,  w = " .. fmtC(r) .. "e^(-" .. v0 .. fmtR(Tp) .. ")")
+          local num = cmul(cs[1], (abs(ts[1]) > 1e-12) and ("e^(-" .. expoArg(ts[1], v0) .. ")") or "1")
+          out:r(((mode == "F") and "X(jω) = " or "X(s) = ") .. num .. "/(1 - " .. cmul(r, "e^(-" .. expoArg(Tp, v0) .. ")") .. ")")
+          if mode == "L" then
+            local b = math.log(cabs(r)) / Tp
+            out:t("|w| = |" .. fmtC(r) .. "|·e^(-σ" .. fmtR(Tp) .. ") < 1  ⇔  σ > ln|" .. fmtC(r) .. "|/" .. fmtR(Tp))
+            out:r("ROC: Re{s} > " .. fmtR(cln(b)))
+          else
+            if cabs(r) >= 1 then out:e("|r| ≥ 1: the series does not converge on the jω axis → FT does not exist") end
+          end
+          return
+        end
+      end
       local okX, X = pcall(toSig, ctx, node, dtMode)
       if not okX then
         out:e("Not in closed-form class (" .. tostring(X) .. ")")
@@ -629,8 +669,9 @@ local function fwdTool(name, mode, dtMode, help, def)
         end
       end
       if mode == "L" then
-        out:r("ROC: " .. (roc.lo > -INF and (fmtR(roc.lo) .. " < ") or "") .. "Re{s}" .. (roc.hi < INF and (" < " .. fmtR(roc.hi)) or "") .. ((roc.lo == -INF and roc.hi == INF) and " (entire plane)" or ""))
-        if roc.lo >= roc.hi then out:e("ROC is empty → Laplace transform does not exist") end
+        if roc.lo == -INF and roc.hi == INF then out:r("ROC: all s (entire plane)")
+        elseif roc.lo >= roc.hi then out:r("ROC: none  (needs Re{s} > " .. fmtR(roc.lo) .. " and Re{s} < " .. fmtR(roc.hi) .. " at the same time)")
+        else out:r("ROC: " .. ((roc.lo > -INF) and (fmtR(roc.lo) .. " < ") or "") .. "Re{s}" .. ((roc.hi < INF) and (" < " .. fmtR(roc.hi)) or "")) end
       elseif mode == "Z" then
         if roc.lo == 0 and roc.hi == INF then
           local pos, neg = false, false
@@ -643,7 +684,33 @@ local function fwdTool(name, mode, dtMode, help, def)
           out:r("ROC: " .. ((roc.lo > 0) and (fmtR(roc.lo) .. " < ") or "") .. "|z|" .. (roc.hi < INF and (" < " .. fmtR(roc.hi)) or ""))
         end
       end
-      checkForward(X, mode, T, I, roc, out)
+      if not (mode == "L" and roc.lo >= roc.hi) and not (mode == "Z" and roc.lo >= roc.hi) then checkForward(X, mode, T, I, roc, out) end
+      local function safeF(s0)
+        local ok, val = pcall(ftEval, T, s0)
+        if ok and val.re == val.re then return val end
+        local a = ftEval(T, s0 + cx(1e-6, 0))
+        local b = ftEval(T, s0 - cx(1e-6, 0))
+        return (a + b) / 2
+      end
+      if mode == "L" and roc.lo < roc.hi then
+        local s0 = (v[2] and v[2] ~= "") and realof(evalN(P(ctx, v[2]), ctx.env), "σ0") or nil
+        if not s0 then
+          if roc.lo > -INF and roc.hi < INF then s0 = (roc.lo + roc.hi) / 2
+          elseif roc.lo > -INF then s0 = roc.lo + 2
+          elseif roc.hi < INF then s0 = roc.hi - 2 else s0 = 0 end
+        end
+        if (roc.lo > -INF and s0 <= roc.lo) or (roc.hi < INF and s0 >= roc.hi) then
+          out:e("σ0 = " .. fmtR(s0) .. " is outside the ROC: X(σ0+jω) is not defined there")
+        else
+          out:h("Along a vertical line s = σ0 + jω")
+          out:t("σ0 = " .. fmtR(s0) .. ": |X(" .. fmtR(s0) .. " + jω)| at ω = 0, 1, 2: " .. fmtR(cabs(safeF(cx(s0, 0)))) .. ", " .. fmtR(cabs(safeF(cx(s0, 1)))) .. ", " .. fmtR(cabs(safeF(cx(s0, 2)))))
+          out:plot({kind = "freq", mode = "F", label = "|X(" .. fmtR(s0) .. "+jω)|", f = function(w) return safeF(cx(s0, w)) end})
+        end
+        local rlo = (roc.lo > -INF) and roc.lo or ((roc.hi < INF) and roc.hi - 6 or -6)
+        local rhi = (roc.hi < INF) and roc.hi or (rlo + 6)
+        out:t("X(σ) on the real axis (only inside the ROC " .. fmtR(rlo) .. " < σ < " .. fmtR(rhi) .. ") is plotted too")
+        out:plot({kind = "fn", dt = false, label = "X(σ), σ real", range = {rlo + (rhi - rlo) * 0.02, rhi - (rhi - rlo) * 0.02}, f = function(sg) return safeF(cx(sg, 0)) end})
+      end
       if mode == "F" then
         out:plot({kind = "freq", f = function(w) return ftEval(T, cx(0, w)) end, label = "|X(jω)|", mode = "F", imps = I})
       elseif mode == "D" then
@@ -693,6 +760,48 @@ local function invTool(name, mode, help, def, rocLabel)
         out:t("(at " .. var .. " = shift point use the limit; e.g. integrate X directly)")
       end
       checkInverse(v[1], mode, ctx.env, sig, synT and #synT > 0, roc, out)
+      if (mode == "L" or mode == "Z") and (not v[2] or v[2] == "") then
+        local okP, bounds = pcall(function()
+          local list = feList(parse(v[1]), mode, ctx.env)
+          local b = {}
+          for _, e in ipairs(list) do
+            for _, r in ipairs(proots(e.D)) do
+              local val
+              if mode == "L" then val = cln(r.re) else
+                if cabs(r) > 1e-12 then val = cln(1 / cabs(r)) end
+              end
+              if val then
+                local dup = false
+                for _, x in ipairs(b) do if abs(x - val) < 1e-7 then dup = true end end
+                if not dup then b[#b + 1] = val end
+              end
+            end
+          end
+          table.sort(b)
+          return b
+        end)
+        if okP and #bounds > 0 then
+          out:h("All possible ROCs and their signals")
+          out:t("The ROC is a " .. ((mode == "L") and "vertical strip" or "ring") .. " between poles (no poles inside). Poles at " .. ((mode == "L") and "Re{s} = " or "|z| = ") .. (function() local t = {}; for _, b in ipairs(bounds) do t[#t + 1] = fmtR(b) end; return table.concat(t, ", ") end)())
+          local edges = {(mode == "L") and -INF or 0}
+          for _, b in ipairs(bounds) do edges[#edges + 1] = b end
+          edges[#edges + 1] = INF
+          for i = 1, #edges - 1 do
+            local lo, hi = edges[i], edges[i + 1]
+            if hi > lo then
+              local o2 = newOut()
+              local ok2, s2 = pcall(inverseXform, v[1], mode, ctx.env, {lo = lo, hi = hi}, o2)
+              local lbl = ((lo > -INF and lo > 0 or (mode == "L" and lo > -INF)) and (fmtR(lo) .. " < ") or "") .. ((mode == "L") and "Re{s}" or "|z|") .. ((hi < INF) and (" < " .. fmtR(hi)) or "")
+              if ok2 then
+                local kind = (lo == ((mode == "L") and -INF or 0)) and "left-sided" or ((hi == INF) and "right-sided" or "two-sided")
+                out:t("ROC " .. lbl .. "  (" .. kind .. "):")
+                out:r("   " .. s2:compact(dt and "n" or "t"))
+              end
+            end
+          end
+          out:t("Each pole left of the ROC (inside the ring) gives a right-sided term; each pole right of it (outside) gives a left-sided term.")
+        end
+      end
       local f = function(t)
         local val = sig:eval(t)
         if synT and #synT > 0 then val = val + synthEval(synT, t) end

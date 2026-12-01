@@ -143,3 +143,147 @@ addTool({
     end
   end,
 })
+
+-- ===== Eigenfunction response =====
+local function hEvalLimit(f, s0)
+  local ok, v = pcall(f, s0)
+  if ok and v and v.re == v.re and cabs(v) < 1e12 then return v, false end
+  local e = 1e-6
+  local a = f(s0 + e)
+  local b = f(s0 - e)
+  local c2 = f(s0 + cx(0, e))
+  local v2 = (a + b) / 2
+  return ccln(cx(round(v2.re * 1e6) / 1e6, round(v2.im * 1e6) / 1e6)), true
+end
+addTool({
+  name = "Response to e^(st) / z^n inputs",
+  help = "LTI eigenfunctions: x = Σ c e^(s t) (or c z^n) gives y = Σ c H(s) e^(s t). Give h, or H(s)=... / H(z)=... directly.",
+  fields = {{"h(t), h[n], or H(s)=... / H(z)=...", "rect(t/2)"}, {"input x =", "1+cos(pi/2 t)-3sin(pi t)"}},
+  run = function(v, ctx, out)
+    local hsrc = v[1]
+    local Hf, dt, Hdesc
+    local lhs, rhs = splitEq(hsrc)
+    local nx = P(ctx, v[2])
+    if lhs and lhs:find("H") then
+      dt = lhs:find("z") ~= nil
+      local hn = parse(rhs)
+      local var = dt and "z" or "s"
+      Hf = function(s0) ctx.env.vars[var] = tocx(s0); return evalN(hn, ctx.env) end
+      Hdesc = (dt and "H(z) = " or "H(s) = ") .. tostr(hn)
+      out:h("System function")
+      out:r(Hdesc)
+    else
+      local nh = P(ctx, hsrc)
+      dt = isDTexpr(nh, ctx) or isDTexpr(nx, ctx)
+      local Hs = toSig(ctx, nh, dt)
+      out:h("Step 1: system function from h")
+      out:t((dt and "h[n] = " or "h(t) = ") .. Hs:compact(V(dt)))
+      out:t(dt and "H(z) = Σ h[n] z^(-n)" or "H(s) = ∫ h(t) e^(-st) dt")
+      local T, I, roc, steps
+      if dt then T, I, roc, steps = dtTransform(Hs, "Z") else T, I, roc, steps = ctTransform(Hs, "L") end
+      for _, s in ipairs(steps) do out:t("  " .. s) end
+      local main = ftSumStr(T, {}, dt and "Z" or "L", dt)
+      if dt then main = main:gsub("Ω", "") end
+      out:r((dt and "H(z) = " or "H(s) = ") .. main)
+      if dt then
+        out:t("ROC: " .. ((roc.lo > 0) and (fmtR(roc.lo) .. " < ") or "") .. "|z|" .. ((roc.hi < INF) and (" < " .. fmtR(roc.hi)) or ""))
+      else
+        out:t("ROC: " .. ((roc.lo > -INF) and (fmtR(roc.lo) .. " < ") or "") .. "Re{s}" .. ((roc.hi < INF) and (" < " .. fmtR(roc.hi)) or "") .. ((roc.lo == -INF and roc.hi == INF) and " (all s)" or ""):gsub("^ROC: Re{s} %(all s%)", "ROC: all s"))
+      end
+      Hf = function(s0) if dt then return dtEval(T, tocx(s0), true) end return ftEval(T, tocx(s0)) end
+    end
+    local X = toSig(ctx, nx, dt)
+    local var = V(dt)
+    out:h("Step 2: write x as a sum of " .. (dt and "z0^n" or "e^(st)") .. " terms")
+    out:t("x = " .. X:compact(var))
+    if #X.bp > 0 or #X.imps > 0 then error("input must be a sum of exponentials/sinusoids valid for all " .. var, 0) end
+    out:t("Euler: cos θ = (e^(jθ) + e^(-jθ))/2,  sin θ = (e^(jθ) - e^(-jθ))/(2j)")
+    local yS = {}
+    out:h("Step 3: each term passes through as H(" .. (dt and "z0" or "s0") .. ")·(same exponential)")
+    for _, m in ipairs(X.seg[1]) do
+      if m.k > 0 then error("t^k terms are not eigenfunctions", 0) end
+      local s0 = m.s
+      local hv, lim = hEvalLimit(Hf, s0)
+      local term = cmul(m.c, dt and ((near(s0, ONE)) and "1" or ("(" .. fmtC(s0) .. ")^n")) or (isz(s0) and "1" or expStr(s0, "t")))
+      out:t("  " .. term .. ":  " .. (dt and "z0 = " or "s0 = ") .. fmtC(s0) .. ",  H = " .. fmtC(hv) .. (lim and "  (0/0 form: limit / L'Hôpital)" or ""))
+      out:t("     → " .. ((cabs(m.c * hv) < 1e-12) and "0  (H = 0 blocks this term)" or "") .. ((cabs(m.c * hv) < 1e-12) and "" or cmul(m.c * hv, dt and ((near(s0, ONE)) and "1" or ("(" .. fmtC(s0) .. ")^n")) or (isz(s0) and "1" or expStr(s0, "t")))))
+      yS[#yS + 1] = M(m.c * hv, 0, s0)
+    end
+    local Y = newSig(dt); Y.seg = {mergeS(yS, dt)}; Y:normalize()
+    out:h("Step 4: add the outputs (linearity)")
+    out:r((dt and "y[n] = " or "y(t) = ") .. Y:compact(var))
+    out:plot({kind = "sig", sig = Y, label = "y"})
+    out:plot({kind = "sig", sig = X, label = "x"})
+  end,
+})
+
+-- ===== Modulation / multiplication property =====
+addTool({
+  name = "Modulation (x·p) spectrum",
+  help = "W = spectrum of x·p. X given in W (Ω) or w (ω), p a sinusoid/exponential sum, or comb(N) for Σδ[n-kN].",
+  fields = {{"X(e^jΩ) or X(jω) =", "tri(W/(pi/2))"}, {"p[n] or p(t) =", "cos(pi/2 n)"}},
+  run = function(v, ctx, out)
+    local xs = preprocess(v[1])
+    local dt = xs:find("W") ~= nil or not xs:find("w")
+    local fvar = dt and "W" or "w"
+    local xn = parse(v[1])
+    local function Xf(w)
+      if dt then w = w - 2 * pi * floor((w + pi) / (2 * pi)) end
+      ctx.env.vars[fvar] = cx(w)
+      local ok, r = pcall(evalN, xn, ctx.env)
+      if ok then return r end
+      return ZERO
+    end
+    local comps = {}
+    local ps = v[2]:gsub("%s", "")
+    local N = ps:match("^comb%((%d+)%)$") or ps:match("^comb%[(%d+)%]$")
+    out:h("Multiplication property")
+    if dt then out:t("w[n] = x[n]p[n]  ⇒  W(e^(jΩ)) = (1/2π)∫[2π] X(e^(jθ))P(e^(j(Ω-θ)))dθ")
+    else out:t("w(t) = x(t)p(t)  ⇒  W(jω) = (1/2π) X(jω) * P(jω)  (convolution in frequency)") end
+    out:t("If p = Σ c_i e^(jω_i " .. (dt and "n" or "t") .. "), then P has impulses 2πc_i δ(·-ω_i) and W = Σ c_i X(shifted by ω_i)")
+    if N then
+      N = tonumber(N)
+      out:h("p[n] = Σ δ[n - " .. N .. "k] (impulse train)")
+      out:t("DT Fourier series of the impulse train: a_k = 1/" .. N .. " for all k")
+      out:t("P(e^(jΩ)) = (2π/" .. N .. ")Σ δ(Ω - 2πk/" .. N .. ")")
+      for k = 0, N - 1 do comps[#comps + 1] = {c = cx(1 / N), w = 2 * pi * k / N} end
+    else
+      local np = P(ctx, v[2])
+      local Pg = toSig(ctx, np, dt)
+      if #Pg.bp > 0 or #Pg.imps > 0 then error("p must be a sum of exponentials/sinusoids (or comb(N))", 0) end
+      out:h("Write p with Euler")
+      out:t("p = " .. Pg:compact(dt and "n" or "t"))
+      for _, m in ipairs(Pg.seg[1]) do
+        if m.k > 0 then error("p must be a sum of exponentials", 0) end
+        local w = dt and carg(m.s) or m.s.im
+        comps[#comps + 1] = {c = m.c, w = w}
+      end
+    end
+    out:h("Result")
+    local parts = {}
+    for _, cp in ipairs(comps) do
+      out:t("  " .. cmul(cp.c, dt and ("e^(j" .. expoArg(cp.w, "n") .. ")") or ("e^(j" .. expoArg(cp.w, "t") .. ")")) .. "  →  " .. cmul(cp.c, "X(shift by " .. fmtR(cp.w) .. ")"))
+      local w = cp.w
+      if dt then w = w - 2 * pi * round(w / (2 * pi)); if abs(w + pi) < 1e-9 then w = pi end end
+      cp.w = w
+      local arg = (abs(w) < 1e-12) and (dt and "Ω" or "ω") or ((dt and "Ω" or "ω") .. ((w > 0) and " - " or " + ") .. fmtR(abs(w)))
+      local inner = (abs(w) < 1e-12) and (dt and "X(e^(jΩ))" or "X(jω)") or (dt and ("X(e^(j(" .. arg .. ")))") or ("X(j(" .. arg .. "))"))
+      parts[#parts + 1] = cmul(cp.c, inner)
+    end
+    out:r((dt and "W(e^(jΩ)) = " or "W(jω) = ") .. joinsum(parts))
+    out:t(dt and "(copies of X, shifted and scaled; W is 2π-periodic)" or "(copies of X, shifted and scaled)")
+    local Wf = function(w)
+      local s = ZERO
+      for _, cp in ipairs(comps) do s = s + cp.c * Xf(w - cp.w) end
+      return s
+    end
+    local allReal = true
+    for _, w0 in ipairs({0.3, 1.1, 2.0, -0.7}) do if not isreal(Wf(w0), 1e-9) then allReal = false end end
+    if not allReal then out:t("W is complex here: the graph shows the real part; the imaginary part is drawn in a second color") end
+    for _, w0 in ipairs(dt and {0, pi / 4, pi / 2, 3 * pi / 4, pi} or {0, 1, 2, 4}) do
+      out:t("  W at " .. fmtR(w0) .. " = " .. fmtC(ccln(Wf(w0))))
+    end
+    out:plot({kind = "fn", f = Wf, dt = false, label = "W", range = dt and {-pi, pi} or nil})
+    out:plot({kind = "fn", f = Xf, dt = false, label = "X", range = dt and {-pi, pi} or nil})
+  end,
+})

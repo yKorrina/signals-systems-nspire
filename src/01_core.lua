@@ -143,6 +143,13 @@ local function fmtR(x)
       end
     end
   end
+  for a = 1, 3 do
+    for q = 1, 8 do
+      local es = (a == 1) and "e" or ("e^" .. a)
+      if abs(abs(x) - (exp(a) - exp(-a)) / q) < 1e-10 * abs(x) then return (x < 0 and "-" or "") .. "(" .. es .. " - e^(-" .. a .. "))" .. ((q > 1) and ("/" .. q) or "") end
+      if abs(abs(x) - (exp(a) + exp(-a)) / q) < 1e-10 * abs(x) then return (x < 0 and "-" or "") .. "(" .. es .. " + e^(-" .. a .. "))" .. ((q > 1) and ("/" .. q) or "") end
+    end
+  end
   local x3 = x * 1000
   if abs(x3 - floor(x3 + 0.5)) < 1e-6 then return trimdec(string.format("%.3f", x)) end
   p, q = ratapprox(x, 2000)

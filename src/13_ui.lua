@@ -249,6 +249,7 @@ local function niceStep(range, n)
   return st * mag
 end
 local function plotRange(p)
+  if p.range then return p.range[1], p.range[2] end
   if p.kind == "freq" then
     if p.mode == "D" then return -pi, pi end
     return -10, 10
@@ -815,8 +816,8 @@ local function registerMenu()
   local menu = {}
   local groups = {
     {"Signals", {1, 2, 3, 4, 21}},
-    {"Systems", {5, 6, 15, 20}},
-    {"Transforms", {7, 8, 9, 10, 11, 12, 13, 14, 16}},
+    {"Systems", {5, 6, 15, 20, 22}},
+    {"Transforms", {7, 8, 9, 10, 11, 12, 13, 14, 16, 23}},
     {"Other", {17, 18, 19}},
   }
   for _, gpair in ipairs(groups) do

@@ -21,6 +21,15 @@ local cases = {
   {"System properties", {"y(t)=x(t-1)+x(t+1)"}, "Linear: YES   Causal: NO"},
   {"System properties", {"y[n]=x[n]u[n]"}, "Memoryless: YES   Time-inv: NO"},
   {"Frequency response H", {"y'+2y=x'+x", ""}, "H(jω) = Y(jω)/X(jω) = (jω + 1)/(jω + 2)"},
+  {"Fourier series (CT/DT)", {"t(abs(t)<1)", "2", "3"}, "a_k = (j(1/π))·(-1)^k/k"},
+  {"Fourier series (CT/DT)", {"e^(-t)(abs(t)<1)", "2", "3"}, "a_k = ((e - e^(-1))/2)·(-1)^k/(1 + jkπ)"},
+  {"Fourier series (CT/DT)", {"t(abs(t)<1)", "2", "3"}, "x_3 = (2/(3π))sin(3πt) + (-1/π)sin(2πt) + (2/π)sin(πt)"},
+  {"Response to e^(st) / z^n inputs", {"rect(t/2)", "1+cos(pi/2 t)-3sin(pi t)"}, "y(t) = (4/π)cos(πt/2) + 2"},
+  {"Frequency response H", {"6y[n]-y[n-1]-y[n-2]=x[n]+x[n-1]", ""}, "h[n] = ((3/10)(1/2)^n - (2/15)(-1/3)^n)u[n]"},
+  {"Frequency response H", {"y[n]+1/2y[n-1]=1/2x[n]+x[n-1]", "(1/2)^n u[n]"}, "y[n] = ((5/4)(1/2)^n - (3/4)(-1/2)^n)u[n]"},
+  {"Inverse Laplace", {"(s+1)/((s+1)^2+9)", "<-1"}, "x(t) = -e^(-t)cos(3t)u(-t)"},
+  {"Inverse Laplace", {"(s+2)/(s^2+7s+12)", "-4<x<-3"}, "x(t) = e^(-3t)u(-t) + 2e^(-4t)u(t)"},
+  {"Laplace transform", {"e^(-2t)u(t)-e^(-t)u(-t)", ""}, "ROC: -2 < Re{s} < -1"},
 }
 local bad = 0
 for _, c in ipairs(cases) do
