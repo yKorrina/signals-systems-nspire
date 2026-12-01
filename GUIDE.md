@@ -74,11 +74,17 @@ After that you can type `x(2t+1)`, `x(-t)u(t)`, `h[n-1]` or `e^(-a t)u(t)` in an
 
 **Fourier transform, DTFT, Laplace, Z-transform:** Work out the transform piece by piece. Laplace and Z also give the ROC.
 
-**Inverse transforms:** Enter X. It does partial fractions, shows the coefficient for each pole, and turns each term into a time signal. For inverse Laplace and Z you can give a ROC like `>-1`, `<2` or `-2<x<-1`. If you leave it blank, it assumes the signal is causal.
+**Inverse transforms:** Enter X. It does partial fractions, shows the coefficient for each pole, and turns each term into a time signal. For inverse Laplace and Z you can give a ROC like `>-1`, `<2` or `-2<x<-1`. If you leave it blank, it assumes the signal is causal and also lists the signal for every possible ROC.
+
+**Laplace:** Besides X(s) and the ROC, it plots X(σ) on the real axis and |X(σ0 + jω)|. Put a value in the second box to pick σ0. A one-sided impulse train can be typed as `sum(d(t-n T),n,0,inf)`.
 
 **Frequency response H:** Enter a differential or difference equation, like `y''+3y'+2y=x` or `y[n]-1/2y[n-1]=x[n]`, or a system like `y(t)=x(t)+x(t-1)`. You get H, its magnitude and phase, the impulse response, and the output for an input if you give one.
 
-**Fourier series:** Give one period and the period length. Works for continuous and discrete signals.
+**Fourier series:** Give one period and the period length (or a periodic signal like `cos(2t)+sin(3t)` and leave the period blank). You get the general a_k as a formula in k, a table of a_k with magnitude and phase, Parseval, and the approximation using |k| ≤ K. The graph screens show the partial sum and stem plots of |a_k| and the phase.
+
+**Response to e^(st) / z^n inputs:** Give h (or type `H(s)=...` directly) and an input made of exponentials and sinusoids, like `1+cos(pi/2 t)`. Each piece goes through as H at that frequency. If H is 0/0 at a point it takes the limit.
+
+**Modulation:** Give X as a function of `W` (Ω) or `w` (ω), and p as a sinusoid or `comb(N)` for an impulse train every N samples. You get W as a sum of shifted copies of X, plus a plot.
 
 **Sampling & aliasing:** Give x(t) and Ts (or `fs=10`). Shows the Nyquist check, x[n], which frequencies alias, and what an ideal reconstruction gives back.
 

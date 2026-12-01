@@ -13,9 +13,11 @@ It doesn't use the calculator's CAS, so it runs the same on non-CAS models.
 - **System properties:** memoryless, time-invariant, linear, causal, BIBO stable, invertible, each with a reason or counterexample
 - **LTI systems from h(t) or h[n]:** causality, stability, step response, output for a given input. You can also start from the step response.
 - **Fourier transform, DTFT, Laplace and Z-transform**, with regions of convergence for Laplace and Z
-- **Inverse transforms** using partial fractions; delays, impulses and band-limited (rectangular) spectra are supported
-- **Frequency response** from a differential or difference equation, or from a system like `y(t)=x(t)+x(t-1)`, with magnitude and phase
-- **Fourier series:** continuous and discrete
+- **Inverse transforms** using partial fractions; delays, impulses and band-limited (rectangular) spectra are supported. Inverse Laplace and Z list every possible ROC when you leave the ROC blank
+- **Frequency response** from a differential or difference equation, or from a system like `y(t)=x(t)+x(t-1)`, with magnitude and phase. Detects all-pass systems and checks h[n] by running the recursion
+- **Fourier series:** continuous and discrete. Gives a general formula for a_k, a table with magnitude and phase, Parseval, and the K-term approximation
+- **Response to e^(st) / z^n inputs:** uses H(s) or H(z) to find the output for sums of exponentials and sinusoids
+- **Modulation:** spectrum of x·p for sinusoids or impulse trains
 - **Sampling and aliasing**
 - **Cascade and parallel systems**
 - **Convolution property check:** solves the same convolution directly and with transforms and compares the results
